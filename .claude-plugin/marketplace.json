@@ -50,6 +50,17 @@
         "name": "Dylan"
       },
       "keywords": ["prompting", "prompt-rewrite", "expertise", "primary-sources", "verification", "scope", "rigor"]
+    },
+    {
+      "name": "rex-workers",
+      "source": "./plugins/rex-workers",
+      "skills": ["./skills/rex-workers"],
+      "description": "Runs Claude Code and Codex workers in labeled Rex windows: start them from a brief, wait on their exit, resume one that stopped with a question, review their work with another model, and close their windows when done.",
+      "version": "0.1.0",
+      "author": {
+        "name": "Dylan"
+      },
+      "keywords": ["rex", "orchestration", "workers", "codex", "claude-code", "code-review", "terminal"]
     }
   ]
 }

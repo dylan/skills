@@ -90,3 +90,16 @@ The `/deepen` skill rewrites a prompt so the work goes deeper without growing. I
 The `/narrow` skill cuts a sprawling prompt down to the question that matters. It names the real question, what the professional would refuse to do, what can be cut or deferred, and the smallest result that would settle the question. The rewritten prompt ends with a list of everything deferred, so you can see every cut. When a task is both too broad and too shallow, run `/narrow` first and then `/deepen`.
 
 The `/prove` skill tests finished work. It splits a result into testable claims and picks a check for each that can fail: running the code, taking a measurement, a known-answer case or the primary source. It writes down each pass condition before running the check. Each claim comes back passed, failed or unverified, and a check that didn't run never counts as a pass. It leaves fixes to you.
+
+## rex-workers
+
+Runs Claude Code and Codex workers in labeled tabs of the [Rex](https://www.superlogical.com/rex) terminal. The agent you're talking to becomes the orchestrator: it writes a brief for each job, starts the workers, waits for them, has a different model review the work, and closes every tab it opened.
+
+```sh
+/plugin install rex-workers@dylan    # Claude Code
+npx skills add dylan/skills --skill rex-workers    # any agent
+```
+
+The skill needs a Rex terminal and the `rex` CLI, plus `claude` or `codex` for the workers. It was tested with Rex 1.0.1 on macOS.
+
+The `rex-workers` skill drives `rex-worker.lua`, a script it runs with `rex do`. Each worker gets a background tab labeled `<harness>:<name>`, such as `codex:review-api`, and the tab's icon shows whether it is running, done, failed or waiting on a question. The script waits on Rex's exit events instead of polling, and prints JSON results. A worker that can't make a decision stops with a question; the orchestrator answers it or asks you, then resumes the same worker session with its context intact. Parallel workers that write code can each get their own git worktree. The skill also covers writing a brief a worker can follow, choosing between Claude and Codex, and running a review round with the model that didn't write the code.

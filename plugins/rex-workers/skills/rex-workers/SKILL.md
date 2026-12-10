@@ -1,0 +1,130 @@
+---
+name: rex-workers
+description: "Runs Claude Code and Codex workers in labeled Rex windows from inside a Rex terminal. The agent writes a brief per job, starts each worker in a background tab with rex-worker.lua, waits on their exits without polling, answers workers that stop with a question, has a different model review the work, and closes the windows when done. Use when the user asks to hand work to workers, fan out or parallelize jobs, get a second model's review, run Codex or Claude in another window or tab, or orchestrate agents in Rex."
+argument-hint: <the work to split across workers>
+---
+
+# Rex workers
+
+The agent acts as the orchestrator. It splits the work into jobs, writes a brief for each, starts one worker per job in its own Rex tab, collects the results, has the work reviewed, and closes every tab it opened. Workers run headless: each reads its brief, does the job, writes a final message to a file and exits. The orchestrator never types into a worker's terminal.
+
+This skill needs a Rex terminal (`REX_BLOCK` is set) and the `rex` CLI. Each worker also needs its harness, `claude` or `codex`, on the PATH.
+
+## The script
+
+`rex-worker.lua` sits next to this file. In Claude Code its path is `${CLAUDE_SKILL_DIR}/rex-worker.lua`; in other agents, use the directory this `SKILL.md` was loaded from. Run it with `rex do`:
+
+```sh
+W="${CLAUDE_SKILL_DIR}/rex-worker.lua"
+rex do "$W" op=start name=review-api harness=codex brief=briefs/review-api.md mode=read
+rex do "$W" op=wait 2>/dev/null
+rex do "$W" op=close
+```
+
+Every op prints one JSON object on stdout. `wait` also prints a `listening:` line on stderr, so parse stdout only. Pass arguments as `key=value`, or as JSON with `--args @args.json` when a value contains spaces or quotes.
+
+| Op | Arguments | What it does |
+| --- | --- | --- |
+| `start` | `name harness brief` and optionally `cwd mode model effort images worktree branch base run session` | Opens a background tab running the worker. |
+| `wait` | optionally `names timeout` | Blocks until the named workers, or all uncollected ones, finish. |
+| `resume` | `name` and `answer` or `answer_file` | Continues a finished or questioning worker's session with a new prompt. |
+| `close` | optionally `names all force` | Closes finished workers' tabs. |
+| `list` | none | Shows every worker in the run with its live state. |
+
+`start` arguments:
+
+- `name` is lowercase kebab case and unique among open workers. See [Name and label workers](#name-and-label-workers).
+- `harness` is `claude`, `codex` or `shell`. `shell` runs `sh <brief>`, for testing or non-agent jobs.
+- `mode` is `read` (the default) or `write`. Read-mode workers cannot edit files. Write-mode workers can edit and run commands without permission prompts, and anything their harness won't approve on its own is denied, never waited on.
+- `cwd` defaults to the current directory. `model` and `effort` pass through to the harness. `images` (Codex only) takes a comma-separated list of screenshots.
+- `worktree=true` creates a git worktree beside the repository, `<repo>-<name>`, on branch `rex-workers/<name>` (or `branch=`), from `base=` or `HEAD`, and runs the worker there.
+- `session=` puts the worker in another Rex session instead of the current one. `run=` overrides the run directory.
+
+The run directory defaults to `$TMPDIR/rex-workers/<session id>/`. Each worker gets `<run>/<name>/` with a copy of its brief, `out.md` (its final message), earlier turns as `out.N.md`, and `meta.json`. Read `out.md` for the result.
+
+`wait` returns one entry per worker with `state` set to `done`, `failed`, `question` or `timeout`, plus `exit_code`, `out` and, for a question, the `question` text. Its exit status is 0 when every worker finished cleanly, 3 when any failed, 4 when one asked a question and none failed, and 5 on a timeout. The default timeout is 540 seconds, which fits under a 10-minute shell-tool limit; on `timeout`, run `wait` again. Workers reported once aren't reported again.
+
+## Name and label workers
+
+Name each worker `<role>-<subject>`, so the tab bar reads as a list of jobs:
+
+| Role | Use for | Examples |
+| --- | --- | --- |
+| `impl` | Writing code or files | `impl-group-2`, `impl-share-popover` |
+| `review` | Read-only review of a diff, plan or spec | `review-api`, `review-callsites` |
+| `fix` | Applying review findings | `fix-review-api` |
+| `proto` | Throwaway prototypes and design options | `proto-empty-state-a` |
+| `research` | Reading code, docs or the web and reporting | `research-hig` |
+
+Keep the subject to one to three words. Number parallel variants of the same job (`proto-banner-1`, `proto-banner-2`) and never reuse a name in the same run while its tab is open.
+
+The script labels everything; don't rename the tabs yourself:
+
+- **The tab** is labeled `<harness>:<name>`, such as `codex:review-api`. When the worker finishes, the label gains a suffix: `[done]`, `[failed]` or `[question]`.
+- **The pane** is labeled `<name>`, so `rex capture -b review-api --trim` shows a running worker's screen and `rex block call -b review-api program_status` shows its state.
+- **The tab icon** comes from Rex's program status. A running worker shows a spinner. A finished one shows done, a failed one shows an error with its exit code, and one waiting on a question shows Rex's blocked "question" symbol with the question's first line. Each worker reports as `claude-code`, `codex` or `shell`, so Rex can tell the tools apart.
+
+Workers open as background tabs and never take focus. The user can switch to one to watch it; the orchestrator should leave focus alone.
+
+## Choose the harness
+
+- **Codex** for headless review and research, for jobs that take screenshots (`images=`), and as the reviewer of work Claude wrote.
+- **Claude** for work that depends on Claude Code skills, agents or plugins in the project, such as framework-specific editors, and as the reviewer of work Codex wrote.
+- **The other model reviews.** A review by the model that wrote the code catches less. Pick the reviewer's harness to differ from the author's.
+- Pass `model=` and `effort=` when the user asks for a specific model or effort, or when the job is trivial enough for a cheap one.
+
+## Write the brief
+
+A worker knows only its brief and the files it reads. Write each brief to a file, then pass its path. Every brief covers:
+
+1. **Goal.** One or two sentences on what to produce and why.
+2. **Where.** The repository or worktree, the branch, and the files to read first, such as `AGENTS.md` and a spec.
+3. **Scope.** The files or areas it owns, and what it must not touch. When workers run in parallel on one checkout, name the boundary explicitly.
+4. **Constraints.** Project rules that apply: no commits, no pushes, test commands, style rules.
+5. **Output.** Exactly what the final message must contain, such as a list of findings with file and line, or a summary of changed files and test results. The final message is all the orchestrator reads.
+6. **Questions.** Include this paragraph verbatim:
+
+   > If you reach a decision you can't make from this brief and the code, stop. Make your final message start with `QUESTION:` followed by one specific question and the options you see. Don't guess, and don't do the rest of the work first.
+
+Keep briefs self-contained. Don't write "as discussed" or refer to this conversation.
+
+## Run the work
+
+1. **Split the work.** Run independent jobs in parallel. Run dependent jobs in order, one fresh worker per step, such as one per task group of a spec; the files carry context between them.
+2. **Isolate parallel writers.** Give each parallel `write` worker `worktree=true`, unless the briefs give them disjoint files. Read-only workers can share a checkout.
+3. **Start** every worker, then tell the user in one line which tabs opened and what each is doing.
+4. **Wait** with `op=wait`. Don't sleep, and don't capture the screen in a loop.
+5. **Handle each result:**
+   - `done`: read `out.md`.
+   - `question`: answer it from the brief, the code or the conversation if you can. If the decision belongs to the user, ask them. Then run `op=resume name=<n> answer="..."` and wait again. The worker keeps its full context.
+   - `failed`: read `out.md`, and the end of the worker's screen with `rex capture -b <name> --trim`. Its tab stays open for the user. Fix the brief and start a new worker, or report the failure.
+   - `timeout`: run `wait` again. If a worker looks stuck, check its screen before closing it with `force=true`.
+6. **Review** the work. See [Review round](#review-round).
+7. **Close** with `op=close`. Finished tabs close, and failed tabs stay open until the user has seen them or you pass `all=true`. Every tab the orchestrator opened must be closed before it reports success.
+8. **Report** to the user: what each worker produced, the review findings and what was done about them, and anything left open, such as failed tabs, worktrees or branches.
+
+## Review round
+
+After any `write` job, start a read-only reviewer with the other harness:
+
+- Point it at the diff (`git diff <base>...<branch>` in the worktree, or the changed files) and the spec or brief the author worked from.
+- Ask for findings only: each with file, line, what's wrong, and a concrete fix, ranked by severity. Ask it to say plainly when it finds nothing.
+- For a large change, split the review by concern into parallel reviewers, such as API, call sites and visuals, as long as each has a clear area.
+
+Then merge the findings yourself: drop duplicates and anything the code disproves, and verify each remaining one before acting. Send the real findings to a `fix-<subject>` worker, or resume the author with them when its context helps. Review once more after a fix only if the fix was substantial.
+
+## Several workers on one brief
+
+Start several workers on the same brief only on purpose: to compare models, or to get different design options. Give each a numbered name, compare their outputs side by side for the user, and say which you'd pick and why. Never start duplicates to retry a worker; resume or restart it instead.
+
+## Worktrees
+
+The script creates worktrees and never removes them, because they hold the work. After the work is merged into the target branch or discarded, remove each one with `git worktree remove <path>` and delete its branch. If the user wants to review first, leave them and list the paths in the report.
+
+## Gotchas
+
+- **Claude workers can rename the Rex session.** Claude Code running with `REX_*` variables set renames the whole session after its own title. The script strips `REX_BLOCK`, `REX_SERVER` and `REX_BIN_DIR` from Claude and Codex workers. Don't add them back with your own wrapper.
+- **A worker with a question still looks running** to `rex block call … process`. It holds its tab open so the question icon stays visible. `wait`, `list` and `close` know this; `resume` or `close` ends it.
+- **Closing a running worker's tab by hand** counts as `failed`, with a note saying the window closed before the worker exited.
+- **Codex resume** keeps the original sandbox mode and working directory.
+- Warnings that a harness prints on stderr, such as an organization marketplace notice, show in the tab but not in `out.md`. They're harmless.

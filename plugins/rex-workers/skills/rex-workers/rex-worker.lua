@@ -1,0 +1,739 @@
+-- rex-worker.lua: run Claude Code, Codex or shell workers in labeled Rex windows.
+--
+--   rex do rex-worker.lua op=start name=review-api harness=codex brief=brief.md mode=read
+--   rex do rex-worker.lua op=wait
+--   rex do rex-worker.lua op=resume name=review-api answer="Use option B."
+--   rex do rex-worker.lua op=close
+--   rex do rex-worker.lua op=list
+--
+-- Every op prints one JSON object. Arguments can also come from --args @file.json.
+-- See SKILL.md next to this file for the full interface.
+
+local TERMINAL = "com.superlogical.terminal"
+local SHELL_FLAVOR = "com.superlogical.terminal.shell"
+local A = rex.args or {}
+
+---------------------------------------------------------------------------
+-- Small helpers
+
+local function fail(msg) error(msg, 0) end
+
+local function str(v)
+  if v == nil then return nil end
+  return tostring(v)
+end
+
+local function trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
+
+local function truthy(v) return v == true or v == "true" or v == "1" or v == 1 end
+
+-- "a,b" or {"a","b"} -> {"a","b"}
+local function list_arg(v)
+  local out = {}
+  if v == nil then return out end
+  if type(v) == "table" then
+    for _, x in ipairs(v) do out[#out + 1] = tostring(x) end
+    return out
+  end
+  for part in tostring(v):gmatch("[^,]+") do
+    part = trim(part)
+    if part ~= "" then out[#out + 1] = part end
+  end
+  return out
+end
+
+local function read_file(path)
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local s = f:read("*a")
+  f:close()
+  return s
+end
+
+local function write_file(path, data)
+  local tmp = path .. ".tmp"
+  local f = assert(io.open(tmp, "wb"))
+  f:write(data)
+  f:close()
+  assert(os.rename(tmp, path))
+end
+
+local function exists(path)
+  local f = io.open(path, "rb")
+  if f then f:close() return true end
+  return false
+end
+
+local function run(argv, opts)
+  local r, err = rex.exec(argv, opts)
+  if r == nil then fail(argv[1] .. ": " .. tostring(err)) end
+  return r
+end
+
+local function mkdir(path) run({ "mkdir", "-p", path }) end
+
+local function is_dir(path)
+  return run({ "test", "-d", path }).ok
+end
+
+local HOME = os.getenv("HOME") or ""
+local PWD = os.getenv("PWD") or HOME
+
+-- Make a path absolute against the caller's working directory.
+local function abspath(p, base)
+  p = tostring(p)
+  if p:sub(1, 1) == "/" then return p end
+  if p == "~" then return HOME end
+  if p:sub(1, 2) == "~/" then return HOME .. p:sub(2) end
+  base = base or PWD
+  p = p:gsub("^%./", "")
+  if p == "." then return base end
+  return base .. "/" .. p
+end
+
+local function now() return os.date("!%Y-%m-%dT%H:%M:%SZ") end
+
+local function uuid()
+  local r = rex.exec({ "uuidgen" })
+  if r and r.ok then return trim(r.stdout):lower() end
+  local s = read_file("/proc/sys/kernel/random/uuid")
+  if s then return trim(s):lower() end
+  math.randomseed(os.time())
+  return (("xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"):gsub("[xy]", function(c)
+    local v = (c == "x") and math.random(0, 15) or math.random(8, 11)
+    return string.format("%x", v)
+  end))
+end
+
+---------------------------------------------------------------------------
+-- JSON output with sorted keys and real empty arrays.
+
+local ARRAY = {}
+local function array(t) return setmetatable(t or {}, ARRAY) end
+
+local function is_array(t)
+  if getmetatable(t) == ARRAY then return true end
+  local n = #t
+  if n == 0 then return false end
+  for k in pairs(t) do
+    if type(k) ~= "number" or k < 1 or k > n or k % 1 ~= 0 then return false end
+  end
+  return true
+end
+
+local encode
+local function encode_string(s)
+  return '"' .. s:gsub('[%c"\\]', function(c)
+    local map = { ['"'] = '\\"', ["\\"] = "\\\\", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" }
+    return map[c] or string.format("\\u%04x", c:byte())
+  end) .. '"'
+end
+
+encode = function(v, indent)
+  indent = indent or ""
+  local t = type(v)
+  if v == nil then return "null"
+  elseif t == "boolean" then return tostring(v)
+  elseif t == "number" then
+    if v % 1 == 0 then return string.format("%d", v) end
+    return tostring(v)
+  elseif t == "string" then return encode_string(v)
+  elseif t == "table" then
+    local inner = indent .. "  "
+    local parts = {}
+    if is_array(v) then
+      if #v == 0 then return "[]" end
+      for _, x in ipairs(v) do parts[#parts + 1] = inner .. encode(x, inner) end
+      return "[\n" .. table.concat(parts, ",\n") .. "\n" .. indent .. "]"
+    end
+    local keys = {}
+    for k in pairs(v) do keys[#keys + 1] = tostring(k) end
+    if #keys == 0 then return "{}" end
+    table.sort(keys)
+    for _, k in ipairs(keys) do
+      parts[#parts + 1] = inner .. encode_string(k) .. ": " .. encode(v[k], inner)
+    end
+    return "{\n" .. table.concat(parts, ",\n") .. "\n" .. indent .. "}"
+  end
+  return "null"
+end
+
+-- Print the result and exit with a status.
+local function emit(result, code)
+  print(encode(result))
+  rex.stop(code or 0)
+end
+
+---------------------------------------------------------------------------
+-- Session, run directory and registry
+
+local SID = rex.session_id
+if A.session ~= nil then
+  local r, err = rex.call("target.resolve", {
+    kinds = { "session" }, queries = { str(A.session) },
+    context = { session_id = rex.session_id },
+  })
+  if r == nil then fail("session " .. str(A.session) .. ": " .. tostring(err)) end
+  local hit = r.results and r.results[1]
+  if not hit or hit.status ~= "resolved" then
+    fail("session " .. str(A.session) .. ": " .. (hit and hit.status or "not found"))
+  end
+  SID = hit.target.session_id
+  if SID ~= rex.session_id then
+    -- Hear this session's events (child_exited, block_closed) instead of ours.
+    local _, aerr = rex.session.attach{ session_id = SID }
+    if aerr then fail("attach " .. SID .. ": " .. tostring(aerr)) end
+  end
+end
+if SID == nil then fail("no Rex session: run inside a Rex terminal or pass session=") end
+
+local RUN = A.run and abspath(A.run) or nil
+if not RUN then
+  local tmp = (os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "")
+  RUN = tmp .. "/rex-workers/" .. SID:gsub("^session:", "")
+end
+RUN = RUN:gsub("/+$", "")
+
+local function meta_path(name) return RUN .. "/" .. name .. "/meta.json" end
+
+local function load_meta(name)
+  local s = read_file(meta_path(name))
+  if not s then return nil end
+  local m = rex.json.decode(s)
+  return m
+end
+
+local function all_metas()
+  local out = {}
+  if not is_dir(RUN) then return out end
+  local r = run({ "ls", "-1", RUN })
+  for entry in r.stdout:gmatch("[^\n]+") do
+    local m = load_meta(entry)
+    if m then out[#out + 1] = m end
+  end
+  table.sort(out, function(a, b) return (a.started_at or "") < (b.started_at or "") end)
+  return out
+end
+
+-- Write meta.json, then rebuild workers.json from every meta.json in the run.
+-- meta.json files are the source of truth, so parallel starts can't lose a worker.
+local function save_meta(m)
+  write_file(meta_path(m.name), encode(m) .. "\n")
+  local reg = { session_id = SID, run = RUN, updated_at = now(), workers = {} }
+  for _, w in ipairs(all_metas()) do
+    reg.workers[w.name] = {
+      block_id = w.block_id, window_id = w.window_id, harness = w.harness,
+      mode = w.mode, cwd = w.cwd, out = w.out,
+      harness_session_id = w.harness_session_id, worktree = w.worktree,
+      state = w.state, closed = w.closed or false,
+    }
+  end
+  write_file(RUN .. "/workers.json", encode(reg) .. "\n")
+end
+
+---------------------------------------------------------------------------
+-- Worker state
+
+local FINAL = { done = true, failed = true, question = true }
+
+local function base_label(m) return m.harness .. ":" .. m.name end
+
+local function set_label(m, suffix)
+  local label = base_label(m)
+  if suffix then label = label .. " [" .. suffix .. "]" end
+  rex.session.set_window_label{ session_id = SID, window_id = m.window_id, label = label }
+end
+
+-- The terminal's process info, or nil when the block no longer exists.
+local function probe(m)
+  if not m.block_id then return nil end
+  local r = rex.block.call(TERMINAL, "process", { session_id = SID, block_id = m.block_id })
+  return r
+end
+
+-- QUESTION: protocol. Returns the question text when the final message
+-- starts with QUESTION: (markdown emphasis or heading marks allowed).
+local function parse_question(text)
+  if not text then return nil end
+  local body = text:gsub("^%s+", "")
+  local stripped = body:gsub("^[%*_#>%s]*", "")
+  if stripped:sub(1, 9) ~= "QUESTION:" then return nil end
+  local q = stripped:sub(10):gsub("^[%*_%s]*", "")
+  return trim(q)
+end
+
+local function codex_session_id(m)
+  local log = m.log and read_file(m.log)
+  if not log then return nil end
+  return log:match("session id: ([%x%-]+)")
+end
+
+-- Record how a worker ended. exit_code may be nil when it is unknown.
+local function finalize(m, exit_code, note)
+  if exit_code == nil then
+    local s = read_file(m.dir .. "/exit_code")
+    exit_code = s and tonumber(trim(s)) or nil
+  end
+  m.exit_code = exit_code
+  m.finished_at = now()
+  m.question = nil
+  m.note = note
+  if m.harness == "codex" and not m.harness_session_id then
+    m.harness_session_id = codex_session_id(m)
+  end
+  if exit_code == 0 then
+    local q = parse_question(read_file(m.out))
+    if q then m.state = "question"; m.question = q else m.state = "done" end
+  else
+    m.state = "failed"
+  end
+  if not m.closed then set_label(m, m.state) end
+  save_meta(m)
+  return m
+end
+
+-- A worker that asked a question: the harness exited 0 and wrote QUESTION:,
+-- while the wrapper stays alive to keep the question on the tab.
+local function held_question(m)
+  local s = read_file(m.dir .. "/exit_code")
+  return s ~= nil and tonumber(trim(s)) == 0 and parse_question(read_file(m.out)) ~= nil
+end
+
+-- Bring a worker's recorded state up to date with its block.
+local function refresh(m)
+  if m.closed or FINAL[m.state] then return m end
+  local p = probe(m)
+  if p == nil then
+    m.closed = true
+    return finalize(m, nil, "window closed before the worker exited")
+  end
+  if p.last_exit then return finalize(m, p.last_exit.exit_code) end
+  if held_question(m) then return finalize(m, 0) end
+  if m.harness == "codex" and not m.harness_session_id then
+    m.harness_session_id = codex_session_id(m)
+    if m.harness_session_id then save_meta(m) end
+  end
+  return m
+end
+
+local function report(m)
+  local r = {
+    name = m.name, state = m.state, exit_code = m.exit_code, out = m.out,
+    harness = m.harness, block_id = m.block_id,
+  }
+  if m.state == "question" then r.question = m.question end
+  if m.note then r.note = m.note end
+  return r
+end
+
+---------------------------------------------------------------------------
+-- Launching a worker window
+
+-- Wrapper run by sh in the worker's terminal. Every value arrives as a
+-- positional argument; nothing is interpolated into the script.
+--
+-- It reports Program Status (OSC 7501) on the terminal's root record, which
+-- is what Rex draws on the tab: `working` (spinner) while the harness runs,
+-- then `done`, `error`, or `blocked:kind=question`. Rex drops `working` and
+-- `blocked` records when the terminal's process exits, so a worker that asks
+-- a question keeps the wrapper alive (sleeping) to hold the question on the
+-- tab; the harness itself has exited and its code is in $dir/exit_code.
+-- Resume and close end that holder by closing the block.
+local WRAPPER = [=[
+label=$1 dir=$2 in=$3 tee=$4 merge=$5 out=$6 app=$7 name=$8 task=$9
+shift 9
+b64() { printf '%s' "$1" | tr -d '\000-\037\177' | cut -c1-200 | base64 | tr -d '\n'; }
+st() { # st STATE MSG [EXTRA]
+  printf '\033]7501;state=%s%s:app=%s:title=%s:msg=%s\033\\' "$1" "$3" "$app" "$(b64 "$name")" "$(b64 "$2")"
+}
+st working "$task"
+rm -f "$dir/exit_code"
+if [ "$merge" = 1 ]; then
+  { "$@" <"$in" 2>&1; echo $? >"$dir/exit_code"; } | tee "$tee"
+else
+  { "$@" <"$in"; echo $? >"$dir/exit_code"; } | tee "$tee"
+fi
+rc=$(cat "$dir/exit_code" 2>/dev/null)
+rc=${rc:-1}
+first=$(sed -n '/[^[:space:]]/{p;q;}' "$out" 2>/dev/null | sed 's/^[*_#> ]*//')
+case "$rc:$first" in
+  0:QUESTION:*) s=question ;;
+  0:*) s=done ;;
+  *) s=failed ;;
+esac
+rex window rename "$label [$s]" >/dev/null 2>&1 || true
+case $s in
+  question)
+    st blocked "$(printf '%s' "$first" | sed 's/^QUESTION:[[:space:]]*//')" ":kind=question"
+    printf '\n[rex-worker] %s: question. Waiting for op=resume (this window stays open).\n' "$label"
+    while :; do sleep 86400; done ;;
+  done) st done "done" ;;
+  *) st error "exit $rc" ;;
+esac
+printf '\n[rex-worker] %s: %s (exit %s)\n' "$label" "$s" "$rc"
+exit "$rc"
+]=]
+
+local APP = { codex = "codex", claude = "claude-code", shell = "shell" }
+
+-- Claude Code renames the whole Rex session after its own session title when
+-- it sees these variables, so agent harnesses run without them.
+local NO_REX_ENV = { "env", "-u", "REX_BLOCK", "-u", "REX_SERVER", "-u", "REX_BIN_DIR" }
+
+-- First non-blank line of a file, single line, for the tab's msg.
+local function first_line(path)
+  local s = read_file(path) or ""
+  local line = s:match("[^\n]*%S[^\n]*") or ""
+  line = trim(line:gsub("^[%*_#>%s]*", ""))
+  return line
+end
+
+local CLAUDE_PERMS = {
+  -- Read mode: no edit tools, and anything that would prompt is denied.
+  read = { "--permission-mode", "dontAsk", "--permission-prompts", "none",
+           "--disallowed-tools", "Edit,Write,NotebookEdit" },
+  -- Write mode: auto mode approves edits and commands; prompts are denied, never waited on.
+  write = { "--permission-mode", "auto", "--permission-prompts", "none" },
+}
+
+local function append(t, ...)
+  for _, x in ipairs({ ... }) do t[#t + 1] = x end
+  return t
+end
+
+-- Build the harness command, its stdin file, the file its output is tee'd to,
+-- and whether stderr is merged into that file.
+-- turn: 1 for start; resume passes the answer file.
+local function build(m, answer_file)
+  local cmd, stdin, tee, merge = {}, nil, m.out, "0"
+  if m.harness ~= "shell" then append(cmd, unpack(NO_REX_ENV)) end
+  if m.harness == "codex" then
+    tee, merge = m.log, "1"
+    if answer_file then
+      append(cmd, "codex", "exec", "resume", "--skip-git-repo-check", "-o", m.out,
+        "-c", 'sandbox_mode="' .. m.sandbox .. '"')
+    else
+      append(cmd, "codex", "exec")
+      for _, img in ipairs(m.images or {}) do append(cmd, "-i", img) end
+      append(cmd, "-s", m.sandbox, "--skip-git-repo-check", "-C", m.cwd, "-o", m.out)
+    end
+    if m.model then append(cmd, "-m", m.model) end
+    if m.effort then append(cmd, "-c", "model_reasoning_effort=" .. m.effort) end
+    if answer_file then append(cmd, m.harness_session_id) end
+    append(cmd, "-")
+    stdin = answer_file or m.brief
+  elseif m.harness == "claude" then
+    append(cmd, "claude", "-p")
+    if answer_file then append(cmd, "--resume", m.harness_session_id)
+    else append(cmd, "--session-id", m.harness_session_id) end
+    append(cmd, unpack(CLAUDE_PERMS[m.mode]))
+    if m.model then append(cmd, "--model", m.model) end
+    if m.effort then append(cmd, "--effort", m.effort) end
+    stdin = answer_file or m.brief
+  else
+    -- shell: the brief is the script; on resume it gets the answer file as $1.
+    append(cmd, "sh", m.brief)
+    if answer_file then append(cmd, answer_file) end
+    stdin = "/dev/null"
+  end
+  return cmd, stdin, tee, merge
+end
+
+local function launch(m, answer_file)
+  local cmd, stdin, tee, merge = build(m, answer_file)
+  local label = base_label(m)
+  local task = first_line(stdin)
+  if task == "" then task = m.name end
+  local argv = { "sh", "-c", WRAPPER, "rex-worker", label, m.dir, stdin, tee, merge, m.out,
+                 APP[m.harness], m.name, task }
+  for _, x in ipairs(cmd) do argv[#argv + 1] = x end
+  local w, err = rex.session.new_window{
+    session_id = SID,
+    focus = false,
+    window_label = label,
+    layout = { block = {
+      flavor = SHELL_FLAVOR,
+      label = m.name,
+      options = { command = argv, cwd = m.cwd, exit = { on_completion = false } },
+    } },
+  }
+  if err then fail("new_window: " .. tostring(err)) end
+  m.block_id = w.block_ids[1]
+  m.window_id = w.window_id
+  m.command = cmd
+  m.state = "running"
+  m.exit_code = nil
+  m.question = nil
+  m.note = nil
+  m.collected = false
+  m.closed = false
+  m.started_at = now()
+  m.finished_at = nil
+end
+
+---------------------------------------------------------------------------
+-- Ops
+
+local ops = {}
+
+function ops.start()
+  local name = str(A.name) or fail("start needs name=")
+  if not name:match("^[a-z0-9][a-z0-9-]*$") then fail("name must be kebab-case: " .. name) end
+  local harness = str(A.harness) or fail("start needs harness=claude|codex|shell")
+  if not APP[harness] then fail("harness must be claude, codex or shell") end
+  local mode = str(A.mode) or "read"
+  if mode ~= "read" and mode ~= "write" then fail("mode must be read or write") end
+  local brief = abspath(str(A.brief) or fail("start needs brief="))
+  local brief_text = read_file(brief) or fail("can't read brief " .. brief)
+  local cwd = abspath(str(A.cwd) or PWD)
+  if not is_dir(cwd) then fail("cwd is not a directory: " .. cwd) end
+  local images = {}
+  for _, img in ipairs(list_arg(A.images)) do
+    if harness ~= "codex" then fail("images= works with harness=codex only") end
+    local p = abspath(img)
+    if not exists(p) then fail("image not found: " .. p) end
+    images[#images + 1] = p
+  end
+
+  -- Refuse a name a live worker or another block in the session already uses.
+  local old = load_meta(name)
+  if old and not old.closed and probe(old) ~= nil then
+    fail("worker " .. name .. " is still open; close it first or pick another name")
+  end
+  local view = rex.session.view{ session_id = SID }
+  for _, win in ipairs((view and view.windows) or {}) do
+    for _, layer in ipairs(win.layers or {}) do
+      for _, b in ipairs(layer.blocks or {}) do
+        if b.label == name then fail("a block labeled " .. name .. " already exists in this session") end
+      end
+    end
+  end
+
+  -- Optional git worktree, a sibling of the repository's top level.
+  local worktree
+  if truthy(A.worktree) then
+    local top = run({ "git", "-C", cwd, "rev-parse", "--show-toplevel" })
+    if not top.ok then fail("worktree=true but " .. cwd .. " is not in a git repository") end
+    top = trim(top.stdout)
+    local prefix = trim(run({ "git", "-C", cwd, "rev-parse", "--show-prefix" }).stdout)
+    local path = top .. "-" .. name
+    if is_dir(path) then fail("worktree path already exists: " .. path) end
+    local branch = str(A.branch) or ("rex-workers/" .. name)
+    local argv = { "git", "-C", cwd, "worktree", "add", path, "-b", branch }
+    if A.base then argv[#argv + 1] = str(A.base) end
+    local r = run(argv)
+    if not r.ok then fail("git worktree add failed: " .. trim(r.stderr)) end
+    worktree = { path = path, branch = branch, base = str(A.base), repo = top }
+    cwd = (prefix ~= "") and (path .. "/" .. prefix:gsub("/$", "")) or path
+  end
+
+  local dir = RUN .. "/" .. name
+  mkdir(dir)
+  for _, f in ipairs({ "out.md", "log.txt", "exit_code" }) do os.remove(dir .. "/" .. f) end
+  local ext = brief:match("%.[%w]+$") or ".md"
+  local brief_copy = dir .. "/brief" .. ext
+  write_file(brief_copy, brief_text)
+
+  local m = {
+    name = name, harness = harness, mode = mode, cwd = cwd, dir = dir,
+    brief = brief_copy, brief_source = brief, out = dir .. "/out.md",
+    log = (harness == "codex") and (dir .. "/log.txt") or nil,
+    model = str(A.model), effort = str(A.effort),
+    images = (#images > 0) and images or nil,
+    sandbox = (mode == "write") and "workspace-write" or "read-only",
+    worktree = worktree, session_id = SID, turn = 1,
+  }
+  if harness ~= "codex" then m.sandbox = nil end
+  if harness == "claude" then m.harness_session_id = uuid() end
+  launch(m)
+  save_meta(m)
+
+  emit({
+    name = name, block_id = m.block_id, window_id = m.window_id, harness = harness,
+    mode = mode, cwd = cwd, out = m.out, dir = dir, run = RUN,
+    harness_session_id = m.harness_session_id, worktree = worktree,
+  })
+end
+
+function ops.wait()
+  local names = list_arg(A.names or A.name)
+  local timeout = tonumber(A.timeout or 540) or fail("timeout must be a number of seconds")
+  local targets = {}
+  if #names > 0 then
+    for _, n in ipairs(names) do targets[#targets + 1] = load_meta(n) or fail("no worker named " .. n) end
+  else
+    for _, m in ipairs(all_metas()) do
+      if not m.collected and not m.closed then targets[#targets + 1] = m end
+    end
+  end
+
+  local pending, count = {}, 0
+  local results = {}
+
+  local function finish(timed_out)
+    local out, code = array(), 0
+    local rank = { done = 0, timeout = 1, question = 2, failed = 3 }
+    local worst = "done"
+    for _, m in ipairs(targets) do
+      local r
+      if pending[m.block_id] then
+        r = report(m)
+        r.state = "timeout"
+      else
+        r = results[m.name] or report(m)
+        m.collected = true
+        save_meta(m)
+      end
+      if rank[r.state] > rank[worst] then worst = r.state end
+      out[#out + 1] = r
+    end
+    code = ({ done = 0, failed = 3, question = 4, timeout = 5 })[worst]
+    emit({ run = RUN, workers = out }, code)
+  end
+
+  local function settle(m, exit_code, note)
+    if not pending[m.block_id] then return end
+    pending[m.block_id] = nil
+    count = count - 1
+    finalize(m, exit_code, note)
+    results[m.name] = report(m)
+    if count == 0 then finish(false) end
+  end
+
+  -- Handlers first, so an exit that lands during the checks below is still heard.
+  rex.on("terminal.child_exited", function(ctx, ev)
+    local id = ev.block_id or ctx.block_id
+    local m = id and pending[id]
+    if m then settle(m, ev.exit_code) end
+  end)
+  -- A question doesn't end the process; the wrapper reports blocked instead.
+  rex.on("terminal.program_status_changed", function(ctx, ev)
+    local id = ev.block_id or ctx.block_id
+    local m = id and pending[id]
+    local rec = ev.record or (ev.payload and ev.payload.record)
+    if m and rec and rec.state == "blocked" and held_question(m) then settle(m, 0) end
+  end)
+  rex.on("block_closed", function(ctx, ev)
+    local m = ev.block_id and pending[ev.block_id]
+    if m then
+      m.closed = true
+      settle(m, nil, "window closed before the worker exited")
+    end
+  end)
+
+  -- Catch workers that already exited (the race) or whose window is gone.
+  for _, m in ipairs(targets) do
+    if not m.closed and not FINAL[m.state] then
+      local p = probe(m)
+      if p == nil then
+        m.closed = true
+        finalize(m, nil, "window closed before the worker exited")
+      elseif p.last_exit then
+        finalize(m, p.last_exit.exit_code)
+      elseif held_question(m) then
+        finalize(m, 0)
+      else
+        pending[m.block_id] = m
+        count = count + 1
+      end
+    end
+    if not pending[m.block_id] then results[m.name] = report(m) end
+  end
+
+  if count == 0 then finish(false) end
+  if timeout > 0 then rex.after(timeout, function() finish(true) end) end
+end
+
+function ops.resume()
+  local name = str(A.name) or fail("resume needs name=")
+  local m = load_meta(name) or fail("no worker named " .. name)
+  local answer = str(A.answer)
+  if A.answer_file then
+    answer = read_file(abspath(str(A.answer_file))) or fail("can't read " .. str(A.answer_file))
+  end
+  if not answer or trim(answer) == "" then fail("resume needs answer= or answer_file=") end
+
+  m = refresh(m)
+  if m.state == "running" then fail("worker " .. name .. " is still running") end
+  if m.harness ~= "shell" and not m.harness_session_id then
+    fail("no " .. m.harness .. " session id recorded for " .. name .. "; can't resume")
+  end
+
+  -- Close the old window, keep the previous output as out.<turn>.md.
+  if not m.closed then
+    rex.call("block.close", { session_id = SID, block_id = m.block_id })
+    m.closed = true
+  end
+  local turn = m.turn or 1
+  if exists(m.out) then os.rename(m.out, m.dir .. "/out." .. turn .. ".md") end
+  if m.log and exists(m.log) then os.rename(m.log, m.dir .. "/log." .. turn .. ".txt") end
+  m.turn = turn + 1
+  local answer_file = m.dir .. "/answer." .. m.turn .. ".md"
+  write_file(answer_file, answer)
+
+  launch(m, answer_file)
+  save_meta(m)
+  emit({
+    name = name, block_id = m.block_id, window_id = m.window_id, harness = m.harness,
+    out = m.out, turn = m.turn, previous_out = m.dir .. "/out." .. turn .. ".md",
+    harness_session_id = m.harness_session_id,
+  })
+end
+
+function ops.close()
+  local names = list_arg(A.names or A.name)
+  local all, force = truthy(A.all), truthy(A.force)
+  local named = {}
+  for _, n in ipairs(names) do named[n] = true end
+
+  local closed, kept = array(), array()
+  local targets = {}
+  if #names > 0 then
+    for _, n in ipairs(names) do targets[#targets + 1] = load_meta(n) or fail("no worker named " .. n) end
+  else
+    targets = all_metas()
+  end
+
+  for _, m in ipairs(targets) do
+    if not m.closed then
+      m = refresh(m)
+    end
+    if m.closed then
+      if named[m.name] then kept[#kept + 1] = { name = m.name, state = m.state, reason = "already closed" } end
+    elseif m.state == "running" and not force then
+      kept[#kept + 1] = { name = m.name, state = m.state, reason = "running; pass force=true to close it" }
+    elseif m.state == "failed" and not named[m.name] and not all then
+      kept[#kept + 1] = { name = m.name, state = m.state, reason = "failed; left open to read. Name it or pass all=true" }
+    else
+      rex.call("block.close", { session_id = SID, block_id = m.block_id })
+      if m.state == "running" then
+        m.state = "failed"
+        m.note = "closed while running (force=true)"
+        m.finished_at = now()
+      end
+      m.closed = true
+      save_meta(m)
+      closed[#closed + 1] = { name = m.name, state = m.state }
+    end
+  end
+  emit({ run = RUN, closed = closed, kept = kept })
+end
+
+function ops.list()
+  local out = array()
+  for _, m in ipairs(all_metas()) do
+    m = refresh(m)
+    out[#out + 1] = {
+      name = m.name, state = m.state, harness = m.harness, mode = m.mode,
+      block_id = m.block_id, window_id = m.window_id, window_open = not m.closed,
+      cwd = m.cwd, out = m.out, exit_code = m.exit_code, question = m.question,
+      harness_session_id = m.harness_session_id, worktree = m.worktree,
+      collected = m.collected or false, turn = m.turn, note = m.note,
+    }
+  end
+  emit({ run = RUN, session_id = SID, workers = out })
+end
+
+local op = str(A.op) or fail("pass op=start|wait|resume|close|list")
+local fn = ops[op] or fail("unknown op " .. op .. "; use start, wait, resume, close or list")
+fn()

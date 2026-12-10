@@ -1,5 +1,14 @@
 # Changelog
 
+## rex-workers v0.1.0 — 2026-12-10
+
+- **New plugin:** runs Claude Code and Codex workers in labeled Rex tabs
+- `rex-worker.lua` starts, waits on, resumes and closes workers with `rex do`, and prints JSON
+- Each tab is labeled `<harness>:<name>` and shows the worker's state through Rex's program status: running, done, failed or a question
+- Workers that need a decision stop with `QUESTION:` and resume in the same session after the answer
+- Optional git worktree per worker for parallel writers
+- The skill covers worker names, briefs, choosing a harness and a cross-model review round
+
 ## Marketplace — 2026-11-09
 
 - Every skill also installs into Codex, Cursor and other agents with `npx skills add dylan/skills`; each marketplace entry lists its skills so the `skills` CLI groups them by plugin
