@@ -133,7 +133,7 @@ The script creates worktrees and never removes them, because they hold the work.
 
 ## Gotchas
 
-- **The script writes status rows straight to the orchestrator pane's tty.** Rex has no API to post a status record on another terminal, so the script looks up the tty of the pane's foreground process at `start` and writes OSC 7501 sequences to it with an `id` per worker. It never touches the pane's own record, which has no `id`.
+- **Workers report status on the orchestrator's pane, not their own.** Programs post status rows by writing OSC 7501 sequences to their terminal, the way Rex's Program Status Protocol describes. A worker runs in a different terminal, so the script looks up the tty of the pane's foreground process at `start` and writes each worker's sequences there, with an `id` per worker. It never touches the pane's own record, which has no `id`.
 - **Rows belong to the orchestrator's process.** Rex drops running and question rows when the pane's foreground program exits, so they vanish if the orchestrating agent quits while workers run. Done and error rows stay until cleared. `wait` and `list` read the workers' state from their terminals and files, not from the rows.
 - **Claude workers can rename the Rex session.** Claude Code running with `REX_*` variables set renames the whole session after its own title. The script strips `REX_BLOCK`, `REX_SERVER` and `REX_BIN_DIR` from Claude and Codex workers. Don't add them back with your own wrapper.
 - **Closing a running worker's terminal by other means**, such as `rex block close`, counts as `failed`, with a note saying the terminal closed before the worker exited. Its row shows an error until `close` removes it.

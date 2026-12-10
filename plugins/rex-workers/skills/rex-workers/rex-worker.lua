@@ -257,9 +257,9 @@ local CLOSED_NOTE = "terminal closed before the worker exited"
 
 local APP = { codex = "codex", claude = "claude-code", shell = "" }
 
--- Status records. Rex has no API to post a Program Status (OSC 7501) record
--- on another terminal, so the wrapper and this script write the sequence to
--- the orchestrator pane's tty. Each worker owns one child record,
+-- Status records. Programs post Program Status (OSC 7501) records by writing
+-- the sequence to their terminal. Workers run in other terminals, so the
+-- wrapper and this script write it to the orchestrator pane's tty instead. Each worker owns one child record,
 -- id=<name> (or <parent>/<name> for a nested worker), which Rex shows as a
 -- sub-row under the pane in the tab popover. Rex keeps working and blocked
 -- records until the pane's foreground process exits, and done and error
