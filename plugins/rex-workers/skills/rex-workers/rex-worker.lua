@@ -167,6 +167,15 @@ end
 ---------------------------------------------------------------------------
 -- Session, run directory and registry
 
+-- A worker gets REX_WORKERS_* from its wrapper, so it can start its own
+-- workers in the same session, under its own dir, one level deep.
+local function env(k) local v = os.getenv(k); if v ~= "" then return v end end
+A.session = A.session or env("REX_WORKERS_SESSION")
+A.run = A.run or env("REX_WORKERS_RUN")
+local DEPTH = tonumber(env("REX_WORKERS_DEPTH")) or 0
+local MAX_DEPTH = 2
+local SCRIPT = abspath((debug.getinfo(1, "S").source:gsub("^@", "")))
+
 local SID = rex.session_id
 if A.session ~= nil then
   local r, err = rex.call("target.resolve", {
@@ -406,7 +415,9 @@ end
 -- turn: 1 for start; resume passes the answer file.
 local function build(m, answer_file)
   local cmd, stdin, tee, merge = {}, nil, m.out, "0"
-  if m.harness ~= "shell" then append(cmd, unpack(NO_REX_ENV)) end
+  if m.harness ~= "shell" then append(cmd, unpack(NO_REX_ENV)) else append(cmd, "env") end
+  append(cmd, "REX_WORKERS_SESSION=" .. SID, "REX_WORKERS_RUN=" .. m.dir .. "/run",
+    "REX_WORKERS_DEPTH=" .. (DEPTH + 1), "REX_WORKERS_SCRIPT=" .. SCRIPT)
   if m.harness == "codex" then
     tee, merge = m.log, "1"
     if answer_file then
@@ -476,7 +487,39 @@ end
 
 local ops = {}
 
+-- Close a worker's block, first closing every open worker it started
+-- (its nested run), as op=close all=true force=true would.
+-- Adds { name, state [, parent] } entries to closed.
+local close_worker
+local function close_nested(m, closed)
+  local nested = m.dir .. "/run"
+  if not is_dir(nested) then return end
+  local saved = RUN
+  RUN = nested
+  for _, c in ipairs(all_metas()) do
+    if not c.closed then c = refresh(c) end
+    if not c.closed then close_worker(c, closed, m.name) end
+  end
+  RUN = saved
+end
+
+close_worker = function(m, closed, parent)
+  close_nested(m, closed)
+  rex.call("block.close", { session_id = SID, block_id = m.block_id })
+  if m.state == "running" then
+    m.state = "failed"
+    m.note = "closed while running (force=true)"
+    m.finished_at = now()
+  end
+  m.closed = true
+  save_meta(m)
+  closed[#closed + 1] = { name = m.name, state = m.state, parent = parent }
+end
+
 function ops.start()
+  if DEPTH >= MAX_DEPTH then
+    fail("workers at this level can't start workers (depth " .. DEPTH .. "; limit " .. MAX_DEPTH .. ")")
+  end
   local name = str(A.name) or fail("start needs name=")
   if not name:match("^[a-z0-9][a-z0-9-]*$") then fail("name must be kebab-case: " .. name) end
   local harness = str(A.harness) or fail("start needs harness=claude|codex|shell")
@@ -660,7 +703,9 @@ function ops.resume()
   end
 
   -- Close the old window, keep the previous output as out.<turn>.md.
+  local closed = array()
   if not m.closed then
+    close_nested(m, closed)
     rex.call("block.close", { session_id = SID, block_id = m.block_id })
     m.closed = true
   end
@@ -676,7 +721,7 @@ function ops.resume()
   emit({
     name = name, block_id = m.block_id, window_id = m.window_id, harness = m.harness,
     out = m.out, turn = m.turn, previous_out = m.dir .. "/out." .. turn .. ".md",
-    harness_session_id = m.harness_session_id,
+    harness_session_id = m.harness_session_id, closed = (#closed > 0) and closed or nil,
   })
 end
 
@@ -705,15 +750,7 @@ function ops.close()
     elseif m.state == "failed" and not named[m.name] and not all then
       kept[#kept + 1] = { name = m.name, state = m.state, reason = "failed; left open to read. Name it or pass all=true" }
     else
-      rex.call("block.close", { session_id = SID, block_id = m.block_id })
-      if m.state == "running" then
-        m.state = "failed"
-        m.note = "closed while running (force=true)"
-        m.finished_at = now()
-      end
-      m.closed = true
-      save_meta(m)
-      closed[#closed + 1] = { name = m.name, state = m.state }
+      close_worker(m, closed)
     end
   end
   emit({ run = RUN, closed = closed, kept = kept })

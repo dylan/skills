@@ -7,6 +7,7 @@
 - Each tab is labeled `<harness>:<name>` and shows the worker's state through Rex's program status: running, done, failed or a question
 - Workers that need a decision stop with `QUESTION:` and resume in the same session after the answer
 - Optional git worktree per worker for parallel writers
+- Any worker can start its own workers one level down and roll up to its parent; closing a worker closes what it left open
 - The skill covers worker names, briefs, choosing a harness and a cross-model review round
 
 ## Marketplace — 2026-11-09

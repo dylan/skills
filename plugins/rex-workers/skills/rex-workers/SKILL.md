@@ -46,17 +46,7 @@ The run directory defaults to `$TMPDIR/rex-workers/<session id>/`. Each worker g
 
 ## Name and label workers
 
-Name each worker `<role>-<subject>`, so the tab bar reads as a list of jobs:
-
-| Role | Use for | Examples |
-| --- | --- | --- |
-| `impl` | Writing code or files | `impl-group-2`, `impl-share-popover` |
-| `review` | Read-only review of a diff, plan or spec | `review-api`, `review-callsites` |
-| `fix` | Applying review findings | `fix-review-api` |
-| `proto` | Throwaway prototypes and design options | `proto-empty-state-a` |
-| `research` | Reading code, docs or the web and reporting | `research-hig` |
-
-Keep the subject to one to three words. Number parallel variants of the same job (`proto-banner-1`, `proto-banner-2`) and never reuse a name in the same run while its tab is open.
+Name each worker for what it's doing, in two to four plain lowercase words joined by hyphens, such as `review-api`, `checkout-copy` or `fix-focus-rings`. Names are labels for people; nothing in the script depends on them. Number parallel variants of the same job (`banner-option-1`, `banner-option-2`), and never reuse a name in the same run while its tab is open.
 
 The script labels everything; don't rename the tabs yourself:
 
@@ -111,7 +101,23 @@ After any `write` job, start a read-only reviewer with the other harness:
 - Ask for findings only: each with file, line, what's wrong, and a concrete fix, ranked by severity. Ask it to say plainly when it finds nothing.
 - For a large change, split the review by concern into parallel reviewers, such as API, call sites and visuals, as long as each has a clear area.
 
-Then merge the findings yourself: drop duplicates and anything the code disproves, and verify each remaining one before acting. Send the real findings to a `fix-<subject>` worker, or resume the author with them when its context helps. Review once more after a fix only if the fix was substantial.
+Then merge the findings yourself: drop duplicates and anything the code disproves, and verify each remaining one before acting. Send the real findings to a new worker that fixes them, or resume the author with them when its context helps. Review once more after a fix only if the fix was substantial.
+
+## Workers that run their own workers
+
+Any worker can start workers of its own, one level down. Use this when one part of the job is big enough to crowd your context, such as one spec's implement, review and fix loop while you coordinate several specs. For anything smaller, start the workers yourself; every extra level loses detail in the handoff.
+
+To hand off a part this way, write its brief as an orchestrator's brief, and tell the worker to load this skill and run the script as `rex do "$REX_WORKERS_SCRIPT" …`. The script gives every worker its session, its own run directory and that path, so the worker's calls need no `session=` or `run=`.
+
+- **Depth is capped.** Your workers can start workers; theirs can't, and the script refuses if they try.
+- **Questions travel up.** A worker that can't answer its own worker's question stops with its own `QUESTION:`. You answer it or ask the user, then resume it, and it resumes the worker below.
+- **Cleanup cascades.** Closing a worker also closes anything it started and left open.
+- **The final message is a rollup.** Ask for exactly these sections, so you can act on it without opening its workers' output:
+  1. **Result:** what was done, in two or three sentences.
+  2. **Changes:** files changed, and any worktrees and branches, with paths.
+  3. **Decisions:** choices it made that the brief didn't settle, each with a reason.
+  4. **Review:** findings from its review round, and what was fixed or left.
+  5. **Open:** anything unfinished, failing or waiting on someone.
 
 ## Several workers on one brief
 
