@@ -1,8 +1,11 @@
--- rex-worker.lua: run Claude Code, Codex or shell workers in labeled Rex windows.
+-- rex-worker.lua: run Claude Code, Codex or shell workers in hidden Rex terminals,
+-- each shown as a status sub-row under the orchestrator's pane.
 --
 --   rex do rex-worker.lua op=start name=review-api harness=codex brief=brief.md mode=read
 --   rex do rex-worker.lua op=wait
 --   rex do rex-worker.lua op=resume name=review-api answer="Use option B."
+--   rex do rex-worker.lua op=show name=review-api
+--   rex do rex-worker.lua op=hide name=review-api
 --   rex do rex-worker.lua op=close
 --   rex do rex-worker.lua op=list
 --
@@ -168,11 +171,17 @@ end
 -- Session, run directory and registry
 
 -- A worker gets REX_WORKERS_* from its wrapper, so it can start its own
--- workers in the same session, under its own dir, one level deep.
+-- workers in the same session, under its own dir, one level deep, and report
+-- them on the top orchestrator's pane.
 local function env(k) local v = os.getenv(k); if v ~= "" then return v end end
 A.session = A.session or env("REX_WORKERS_SESSION")
 A.run = A.run or env("REX_WORKERS_RUN")
 local DEPTH = tonumber(env("REX_WORKERS_DEPTH")) or 0
+-- The orchestrator's pane: its block, the tty its status records go to, and
+-- the record id of the worker running this script, if any.
+local PANE = env("REX_WORKERS_PANE") or rex.block_id or env("REX_BLOCK")
+local PANE_TTY = env("REX_WORKERS_TTY")
+local PARENT_ID = env("REX_WORKERS_ID")
 local MAX_DEPTH = 2
 local SCRIPT = abspath((debug.getinfo(1, "S").source:gsub("^@", "")))
 
@@ -231,7 +240,7 @@ local function save_meta(m)
   local reg = { session_id = SID, run = RUN, updated_at = now(), workers = {} }
   for _, w in ipairs(all_metas()) do
     reg.workers[w.name] = {
-      block_id = w.block_id, window_id = w.window_id, harness = w.harness,
+      block_id = w.block_id, record_id = w.record_id, harness = w.harness,
       mode = w.mode, cwd = w.cwd, out = w.out,
       harness_session_id = w.harness_session_id, worktree = w.worktree,
       state = w.state, closed = w.closed or false,
@@ -244,13 +253,45 @@ end
 -- Worker state
 
 local FINAL = { done = true, failed = true, question = true }
+local CLOSED_NOTE = "terminal closed before the worker exited"
 
-local function base_label(m) return m.harness .. ":" .. m.name end
+local APP = { codex = "codex", claude = "claude-code", shell = "" }
 
-local function set_label(m, suffix)
-  local label = base_label(m)
-  if suffix then label = label .. " [" .. suffix .. "]" end
-  rex.session.set_window_label{ session_id = SID, window_id = m.window_id, label = label }
+-- Status records. Rex has no API to post a Program Status (OSC 7501) record
+-- on another terminal, so the wrapper and this script write the sequence to
+-- the orchestrator pane's tty. Each worker owns one child record,
+-- id=<name> (or <parent>/<name> for a nested worker), which Rex shows as a
+-- sub-row under the pane in the tab popover. Rex keeps working and blocked
+-- records until the pane's foreground process exits, and done and error
+-- until they are cleared.
+local STATUS_SH = [=[
+b64() { printf '%s' "$1" | tr -d '\000-\037\177' | cut -c1-200 | base64 | tr -d '\n'; }
+st() { # st STATE MSG [EXTRA]; uses $tty $id $app
+  [ -n "$tty" ] || return 0
+  if [ "$1" = clear ]; then r="id=$id:state=clear"
+  else r="id=$id:state=$1${3:-}${app:+:app=$app}:title=$(b64 "${id##*/}"):msg=$(b64 "$2")"; fi
+  { printf '\033]7501;%s\033\\' "$r" >"$tty"; } 2>/dev/null || true
+}
+]=]
+
+local function post(m, state, msg, extra)
+  if not m.tty or not m.record_id then return end
+  rex.exec({ "sh", "-c", STATUS_SH .. 'tty=$1 id=$2 app=$3; st "$4" "$5" "$6"', "rex-worker",
+    m.tty, m.record_id, APP[m.harness] or "", state, msg or "", extra or "" })
+end
+
+-- The tty of the pane the orchestrator runs in, such as /dev/ttys000.
+local function pane_tty()
+  if PANE_TTY then return PANE_TTY end
+  if not PANE then return nil end
+  local p = rex.block.call(TERMINAL, "process", { session_id = rex.session_id, block_id = PANE })
+  local proc = p and (p.foreground or p.child)
+  if not proc or not proc.pid then return nil end
+  local r = rex.exec({ "ps", "-o", "tty=", "-p", tostring(proc.pid) })
+  local t = r and r.ok and trim(r.stdout) or ""
+  if t == "" or t:match("^%?") then return nil end
+  if t:sub(1, 1) ~= "/" then t = "/dev/" .. t end
+  return t
 end
 
 -- The terminal's process info, or nil when the block no longer exists.
@@ -296,16 +337,10 @@ local function finalize(m, exit_code, note)
   else
     m.state = "failed"
   end
-  if not m.closed then set_label(m, m.state) end
+  -- The wrapper reports its own ending; a terminal closed under it can't.
+  if note == CLOSED_NOTE then post(m, "error", "closed before it finished") end
   save_meta(m)
   return m
-end
-
--- A worker that asked a question: the harness exited 0 and wrote QUESTION:,
--- while the wrapper stays alive to keep the question on the tab.
-local function held_question(m)
-  local s = read_file(m.dir .. "/exit_code")
-  return s ~= nil and tonumber(trim(s)) == 0 and parse_question(read_file(m.out)) ~= nil
 end
 
 -- Bring a worker's recorded state up to date with its block.
@@ -314,10 +349,9 @@ local function refresh(m)
   local p = probe(m)
   if p == nil then
     m.closed = true
-    return finalize(m, nil, "window closed before the worker exited")
+    return finalize(m, nil, CLOSED_NOTE)
   end
   if p.last_exit then return finalize(m, p.last_exit.exit_code) end
-  if held_question(m) then return finalize(m, 0) end
   if m.harness == "codex" and not m.harness_session_id then
     m.harness_session_id = codex_session_id(m)
     if m.harness_session_id then save_meta(m) end
@@ -336,25 +370,18 @@ local function report(m)
 end
 
 ---------------------------------------------------------------------------
--- Launching a worker window
+-- Launching a worker terminal
 
--- Wrapper run by sh in the worker's terminal. Every value arrives as a
+-- Wrapper run by sh in the worker's hidden terminal. Every value arrives as a
 -- positional argument; nothing is interpolated into the script.
 --
--- It reports Program Status (OSC 7501) on the terminal's root record, which
--- is what Rex draws on the tab: `working` (spinner) while the harness runs,
--- then `done`, `error`, or `blocked:kind=question`. Rex drops `working` and
--- `blocked` records when the terminal's process exits, so a worker that asks
--- a question keeps the wrapper alive (sleeping) to hold the question on the
--- tab; the harness itself has exited and its code is in $dir/exit_code.
--- Resume and close end that holder by closing the block.
-local WRAPPER = [=[
-label=$1 dir=$2 in=$3 tee=$4 merge=$5 out=$6 app=$7 name=$8 task=$9
+-- It reports the worker's status record on the orchestrator's pane (see
+-- STATUS_SH): `working` while the harness runs, then `done`, `error`, or
+-- `blocked:kind=question`. The record belongs to the pane, so it outlives
+-- this wrapper, and the wrapper exits as soon as the harness does.
+local WRAPPER = STATUS_SH .. [=[
+dir=$1 in=$2 tee=$3 merge=$4 out=$5 app=$6 id=$7 tty=$8 task=$9
 shift 9
-b64() { printf '%s' "$1" | tr -d '\000-\037\177' | cut -c1-200 | base64 | tr -d '\n'; }
-st() { # st STATE MSG [EXTRA]
-  printf '\033]7501;state=%s%s:app=%s:title=%s:msg=%s\033\\' "$1" "$3" "$app" "$(b64 "$name")" "$(b64 "$2")"
-}
 st working "$task"
 rm -f "$dir/exit_code"
 if [ "$merge" = 1 ]; then
@@ -366,30 +393,21 @@ rc=$(cat "$dir/exit_code" 2>/dev/null)
 rc=${rc:-1}
 first=$(sed -n '/[^[:space:]]/{p;q;}' "$out" 2>/dev/null | sed 's/^[*_#> ]*//')
 case "$rc:$first" in
-  0:QUESTION:*) s=question ;;
-  0:*) s=done ;;
-  *) s=failed ;;
+  0:QUESTION:*) s=question
+    st blocked "$(printf '%s' "$first" | sed 's/^QUESTION:[[:space:]]*//')" ":kind=question" ;;
+  0:*) s=done; st done "done" ;;
+  *) s=failed; st error "exit $rc" ;;
 esac
-rex window rename "$label [$s]" >/dev/null 2>&1 || true
-case $s in
-  question)
-    st blocked "$(printf '%s' "$first" | sed 's/^QUESTION:[[:space:]]*//')" ":kind=question"
-    printf '\n[rex-worker] %s: question. Waiting for op=resume (this window stays open).\n' "$label"
-    while :; do sleep 86400; done ;;
-  done) st done "done" ;;
-  *) st error "exit $rc" ;;
-esac
-printf '\n[rex-worker] %s: %s (exit %s)\n' "$label" "$s" "$rc"
+printf '\n[rex-worker] %s: %s (exit %s)\n' "$id" "$s" "$rc"
 exit "$rc"
 ]=]
 
-local APP = { codex = "codex", claude = "claude-code", shell = "shell" }
 
 -- Claude Code renames the whole Rex session after its own session title when
 -- it sees these variables, so agent harnesses run without them.
 local NO_REX_ENV = { "env", "-u", "REX_BLOCK", "-u", "REX_SERVER", "-u", "REX_BIN_DIR" }
 
--- First non-blank line of a file, single line, for the tab's msg.
+-- First non-blank line of a file, single line, for the record's msg.
 local function first_line(path)
   local s = read_file(path) or ""
   local line = s:match("[^\n]*%S[^\n]*") or ""
@@ -417,7 +435,10 @@ local function build(m, answer_file)
   local cmd, stdin, tee, merge = {}, nil, m.out, "0"
   if m.harness ~= "shell" then append(cmd, unpack(NO_REX_ENV)) else append(cmd, "env") end
   append(cmd, "REX_WORKERS_SESSION=" .. SID, "REX_WORKERS_RUN=" .. m.dir .. "/run",
-    "REX_WORKERS_DEPTH=" .. (DEPTH + 1), "REX_WORKERS_SCRIPT=" .. SCRIPT)
+    "REX_WORKERS_DEPTH=" .. (DEPTH + 1), "REX_WORKERS_SCRIPT=" .. SCRIPT,
+    "REX_WORKERS_ID=" .. m.record_id)
+  if m.tty then append(cmd, "REX_WORKERS_TTY=" .. m.tty) end
+  if m.pane then append(cmd, "REX_WORKERS_PANE=" .. m.pane) end
   if m.harness == "codex" then
     tee, merge = m.log, "1"
     if answer_file then
@@ -450,27 +471,26 @@ local function build(m, answer_file)
   return cmd, stdin, tee, merge
 end
 
+-- Hidden terminals start at 80x24; give headless harnesses room to print.
+local COLUMNS, ROWS = 160, 50
+
 local function launch(m, answer_file)
   local cmd, stdin, tee, merge = build(m, answer_file)
-  local label = base_label(m)
   local task = first_line(stdin)
   if task == "" then task = m.name end
-  local argv = { "sh", "-c", WRAPPER, "rex-worker", label, m.dir, stdin, tee, merge, m.out,
-                 APP[m.harness], m.name, task }
+  local argv = { "sh", "-c", WRAPPER, "rex-worker", m.dir, stdin, tee, merge, m.out,
+                 APP[m.harness], m.record_id, m.tty or "", task }
   for _, x in ipairs(cmd) do argv[#argv + 1] = x end
-  local w, err = rex.session.new_window{
+  -- A detached block runs in no window until op=show places it.
+  local r, err = rex.call("session.new_block", {
     session_id = SID,
-    focus = false,
-    window_label = label,
-    layout = { block = {
-      flavor = SHELL_FLAVOR,
-      label = m.name,
-      options = { command = argv, cwd = m.cwd, exit = { on_completion = false } },
-    } },
-  }
-  if err then fail("new_window: " .. tostring(err)) end
-  m.block_id = w.block_ids[1]
-  m.window_id = w.window_id
+    flavor = SHELL_FLAVOR,
+    label = m.name,
+    options = { command = argv, cwd = m.cwd, exit = { on_completion = false } },
+  })
+  if r == nil or not r.block_id then fail("new_block: " .. tostring(err)) end
+  m.block_id = r.block_id
+  rex.block.call(TERMINAL, "resize", { session_id = SID, block_id = m.block_id, columns = COLUMNS, rows = ROWS })
   m.command = cmd
   m.state = "running"
   m.exit_code = nil
@@ -506,6 +526,7 @@ end
 close_worker = function(m, closed, parent)
   close_nested(m, closed)
   rex.call("block.close", { session_id = SID, block_id = m.block_id })
+  post(m, "clear")
   if m.state == "running" then
     m.state = "failed"
     m.note = "closed while running (force=true)"
@@ -522,6 +543,7 @@ function ops.start()
   end
   local name = str(A.name) or fail("start needs name=")
   if not name:match("^[a-z0-9][a-z0-9-]*$") then fail("name must be kebab-case: " .. name) end
+  if #name > 32 then fail("name must be 32 characters or fewer: " .. name) end
   local harness = str(A.harness) or fail("start needs harness=claude|codex|shell")
   if not APP[harness] then fail("harness must be claude, codex or shell") end
   local mode = str(A.mode) or "read"
@@ -543,13 +565,9 @@ function ops.start()
   if old and not old.closed and probe(old) ~= nil then
     fail("worker " .. name .. " is still open; close it first or pick another name")
   end
-  local view = rex.session.view{ session_id = SID }
-  for _, win in ipairs((view and view.windows) or {}) do
-    for _, layer in ipairs(win.layers or {}) do
-      for _, b in ipairs(layer.blocks or {}) do
-        if b.label == name then fail("a block labeled " .. name .. " already exists in this session") end
-      end
-    end
+  local blocks = rex.call("session.list_blocks", { session_id = SID })
+  for _, b in ipairs((blocks and blocks.blocks) or {}) do
+    if b.label == name then fail("a block labeled " .. name .. " already exists in this session") end
   end
 
   -- Optional git worktree, a sibling of the repository's top level.
@@ -585,6 +603,8 @@ function ops.start()
     images = (#images > 0) and images or nil,
     sandbox = (mode == "write") and "workspace-write" or "read-only",
     worktree = worktree, session_id = SID, turn = 1,
+    record_id = PARENT_ID and (PARENT_ID .. "/" .. name) or name,
+    tty = pane_tty(), pane = PANE,
   }
   if harness ~= "codex" then m.sandbox = nil end
   if harness == "claude" then m.harness_session_id = uuid() end
@@ -592,7 +612,7 @@ function ops.start()
   save_meta(m)
 
   emit({
-    name = name, block_id = m.block_id, window_id = m.window_id, harness = harness,
+    name = name, block_id = m.block_id, record_id = m.record_id, tty = m.tty, harness = harness,
     mode = mode, cwd = cwd, out = m.out, dir = dir, run = RUN,
     harness_session_id = m.harness_session_id, worktree = worktree,
   })
@@ -649,32 +669,23 @@ function ops.wait()
     local m = id and pending[id]
     if m then settle(m, ev.exit_code) end
   end)
-  -- A question doesn't end the process; the wrapper reports blocked instead.
-  rex.on("terminal.program_status_changed", function(ctx, ev)
-    local id = ev.block_id or ctx.block_id
-    local m = id and pending[id]
-    local rec = ev.record or (ev.payload and ev.payload.record)
-    if m and rec and rec.state == "blocked" and held_question(m) then settle(m, 0) end
-  end)
   rex.on("block_closed", function(ctx, ev)
     local m = ev.block_id and pending[ev.block_id]
     if m then
       m.closed = true
-      settle(m, nil, "window closed before the worker exited")
+      settle(m, nil, CLOSED_NOTE)
     end
   end)
 
-  -- Catch workers that already exited (the race) or whose window is gone.
+  -- Catch workers that already exited (the race) or whose terminal is gone.
   for _, m in ipairs(targets) do
     if not m.closed and not FINAL[m.state] then
       local p = probe(m)
       if p == nil then
         m.closed = true
-        finalize(m, nil, "window closed before the worker exited")
+        finalize(m, nil, CLOSED_NOTE)
       elseif p.last_exit then
         finalize(m, p.last_exit.exit_code)
-      elseif held_question(m) then
-        finalize(m, 0)
       else
         pending[m.block_id] = m
         count = count + 1
@@ -702,7 +713,7 @@ function ops.resume()
     fail("no " .. m.harness .. " session id recorded for " .. name .. "; can't resume")
   end
 
-  -- Close the old window, keep the previous output as out.<turn>.md.
+  -- Close the old terminal, keep the previous output as out.<turn>.md.
   local closed = array()
   if not m.closed then
     close_nested(m, closed)
@@ -719,7 +730,7 @@ function ops.resume()
   launch(m, answer_file)
   save_meta(m)
   emit({
-    name = name, block_id = m.block_id, window_id = m.window_id, harness = m.harness,
+    name = name, block_id = m.block_id, record_id = m.record_id, harness = m.harness,
     out = m.out, turn = m.turn, previous_out = m.dir .. "/out." .. turn .. ".md",
     harness_session_id = m.harness_session_id, closed = (#closed > 0) and closed or nil,
   })
@@ -744,6 +755,7 @@ function ops.close()
       m = refresh(m)
     end
     if m.closed then
+      post(m, "clear")
       if named[m.name] then kept[#kept + 1] = { name = m.name, state = m.state, reason = "already closed" } end
     elseif m.state == "running" and not force then
       kept[#kept + 1] = { name = m.name, state = m.state, reason = "running; pass force=true to close it" }
@@ -756,13 +768,52 @@ function ops.close()
   emit({ run = RUN, closed = closed, kept = kept })
 end
 
+-- Show a worker's terminal as a split below the orchestrator's pane, or
+-- below anchor=, without closing it; hide detaches it again.
+local function worker_arg(op)
+  local name = str(A.name) or fail(op .. " needs name=")
+  local m = refresh(load_meta(name) or fail("no worker named " .. name))
+  if m.closed then fail("worker " .. name .. "'s terminal is closed") end
+  return m
+end
+
+function ops.show()
+  local m = worker_arg("show")
+  local anchor = str(A.anchor) or m.pane or PANE
+  if not anchor then fail("show needs anchor= outside a Rex terminal") end
+  if not anchor:match("^block:") then
+    local r = rex.call("target.resolve", { kinds = { "block" }, queries = { anchor },
+      context = { session_id = SID } })
+    local hit = r and r.results and r.results[1]
+    if not hit or hit.status ~= "resolved" then fail("anchor " .. anchor .. ": not found") end
+    anchor = hit.target.block_id
+  end
+  local _, err = rex.call("session.move_block", {
+    session_id = SID, block_id = m.block_id, anchor_block_id = anchor,
+    direction = "vertical", side = "after", ratio = 0.6,
+  })
+  if err then fail("move_block: " .. tostring(err) .. " (pass anchor= with a block in the worker's session)") end
+  emit({ name = m.name, block_id = m.block_id, shown = true, anchor = anchor })
+end
+
+function ops.hide()
+  local m = worker_arg("hide")
+  local _, err = rex.call("session.detach_block", { session_id = SID, block_id = m.block_id })
+  if err then fail("detach_block: " .. tostring(err)) end
+  emit({ name = m.name, block_id = m.block_id, shown = false })
+end
+
 function ops.list()
   local out = array()
+  local placement = {}
+  local blocks = rex.call("session.list_blocks", { session_id = SID })
+  for _, b in ipairs((blocks and blocks.blocks) or {}) do placement[b.block_id] = b.placement end
   for _, m in ipairs(all_metas()) do
     m = refresh(m)
     out[#out + 1] = {
       name = m.name, state = m.state, harness = m.harness, mode = m.mode,
-      block_id = m.block_id, window_id = m.window_id, window_open = not m.closed,
+      block_id = m.block_id, record_id = m.record_id, open = not m.closed,
+      shown = (not m.closed and placement[m.block_id] == "placed") or false,
       cwd = m.cwd, out = m.out, exit_code = m.exit_code, question = m.question,
       harness_session_id = m.harness_session_id, worktree = m.worktree,
       collected = m.collected or false, turn = m.turn, note = m.note,
@@ -771,6 +822,6 @@ function ops.list()
   emit({ run = RUN, session_id = SID, workers = out })
 end
 
-local op = str(A.op) or fail("pass op=start|wait|resume|close|list")
-local fn = ops[op] or fail("unknown op " .. op .. "; use start, wait, resume, close or list")
+local op = str(A.op) or fail("pass op=start|wait|resume|show|hide|close|list")
+local fn = ops[op] or fail("unknown op " .. op .. "; use start, wait, resume, show, hide, close or list")
 fn()
