@@ -90,3 +90,41 @@ The `/deepen` skill rewrites a prompt so the work goes deeper without growing. I
 The `/narrow` skill cuts a sprawling prompt down to the question that matters. It names the real question, what the professional would refuse to do, what can be cut or deferred, and the smallest result that would settle the question. The rewritten prompt ends with a list of everything deferred, so you can see every cut. When a task is both too broad and too shallow, run `/narrow` first and then `/deepen`.
 
 The `/prove` skill tests finished work. It splits a result into testable claims and picks a check for each that can fail: running the code, taking a measurement, a known-answer case or the primary source. It writes down each pass condition before running the check. Each claim comes back passed, failed or unverified, and a check that didn't run never counts as a pass. It leaves fixes to you.
+
+## rex-workers
+
+Runs coding agents such as Claude Code, Codex and Copilot as workers in terminals of the [Rex](https://www.superlogical.com/rex) terminal: in minimized floating panes, in background tabs, or hidden. The agent you're talking to becomes the orchestrator: it writes a brief for each job, starts the workers, answers them when they stop for input, has a different agent review the work, and closes every worker it started.
+
+```sh
+/plugin install rex-workers@dylan    # Claude Code
+npx skills add dylan/skills --skill rex-workers    # any agent
+```
+
+The skill needs a Rex terminal and the `rex` CLI, plus each worker's agent on the PATH. It was tested with Rex 1.0.1 on macOS, with Claude Code, Codex and Copilot as workers.
+
+The `rex-workers` skill drives `rex-worker.lua`, a script it runs with `rex do`. Each worker is an ordinary interactive agent session, started in its own terminal from a command line the orchestrator builds from the agent, model and effort you saved, or that it picks to fit the job. The agents report their own state through Rex's Program Status Protocol (OSC 7501): working, done, waiting on a question or a permission, or failed. The script follows those reports through Rex events, without polling.
+
+By default each worker runs in a floating pane over the orchestrator's window, minimized to a chip, and Rex's tab popover lists it with the agent's own status. With `placement: windows` it gets its own background tab instead, and with `placement: rows` it runs hidden and shows up as a status row under the orchestrator's pane.
+
+When a worker asks something or shows a prompt, `wait` returns with the question and the end of its screen; the orchestrator answers it or asks you, then types the answer into the worker's terminal, and the worker carries on in the same session. The script never answers a trust or permission prompt on its own. The agent can show a worker's terminal when you want to watch it, and hide it again. With `window_close: manual`, closing a worker leaves its tab or floating pane open for you to read, keep talking to, and close yourself. Parallel workers that write code can each get their own git worktree. The skill also covers writing a brief a worker can follow and running a review round with an agent that didn't write the code.
+
+You can save your choices in YAML so the agent stops asking: your defaults in `~/.config/rex-workers/config.yaml`, and a project's choices in `.rex-workers.yaml` at its repository root, which a team can commit. The agent reads both before it plans, and the project file's keys win. Every key is optional. When the agent asks you one of these choices, it offers to save your answer, and saves only if you say yes. Say "rex workers init" and the agent asks whether to save to the project or your defaults, walks through placement, closing, worktrees, trust, the timeout and any context, writes the file from `config.template.yaml` and shows it to you. Init doesn't ask about `work` or `review`: set them by hand, or tell the agent which agent, model or effort to use and it offers to save what you named. Every field in them is optional, and the agent picks a missing one per job, with a reviewer that differs from the agent that wrote the code. The script never reads these files.
+
+```yaml
+placement: floating           # floating | windows | rows: a minimized floating pane, a background tab, or hidden with a row
+window_close: auto            # auto | manual: manual leaves a windows or floating worker open after close
+work:                         # agent, model and effort for workers; each field optional
+  agent: claude
+  model: sonnet
+  effort: medium
+review:                       # agent, model and effort for the review round
+  agent: codex
+  effort: high
+worktrees: parallel-writers   # always | parallel-writers | never
+trust: ask                    # ask | session: session lets the agent answer a new worktree's trust prompt for this session only
+timeout: 540                  # default wait timeout, in seconds
+context: |
+  Use Codex to review anything in Rust.
+```
+
+Any worker can also start workers of its own, one level down, and hand back one rollup: results, changes, decisions, review findings and anything still open. The script caps the depth there, and closing a worker also closes whatever it started. Worker names are plain descriptions of the job; nothing depends on them.

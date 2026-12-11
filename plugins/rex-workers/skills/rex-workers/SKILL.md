@@ -1,0 +1,270 @@
+---
+name: rex-workers
+description: "Runs coding agents such as Claude Code, Codex and Copilot as interactive workers in Rex terminals from inside a Rex terminal, each in a minimized floating pane over the agent's window, in its own background tab, or hidden as a status row under the agent's pane. The agent writes a brief per job, starts each worker with its own command line, follows the status the workers report through Rex events, answers their questions and prompts by typing into their terminals, has a different agent review the work, and closes the workers when done. Use when the user asks to hand work to workers, fan out or parallelize jobs, get a second agent's review, run another agent in the background, or orchestrate agents in Rex, and when the user says \"rex workers init\", \"/rex-workers init\" or \"set up rex-workers\" to save their preferences."
+argument-hint: <the work to split across workers>
+---
+
+# Rex workers
+
+The agent acts as the orchestrator. It splits the work into jobs, writes a brief for each, starts one worker per job in its own Rex terminal, answers the workers when they stop for input, collects the results, has the work reviewed, and closes every worker it started.
+
+A worker is an ordinary interactive agent session, such as `claude` or `codex`, started with the brief as its first prompt. The agent reports its own state with Rex's Program Status Protocol (OSC 7501): working, done, blocked on a question or a permission, idle, or failed. `rex-worker.lua` follows those reports through Rex events, mirrors them as rows under the orchestrator's pane when workers run hidden in rows placement, and returns from `wait` when a worker needs the orchestrator. The orchestrator answers by typing into the worker's terminal with `reply`, and the worker carries on in the same session.
+
+This skill needs a Rex terminal (`REX_BLOCK` is set), the `rex` CLI, and each worker's agent on the PATH. It was tested with Rex 1.0.1 and Claude Code, Codex and Copilot workers. An agent that doesn't report Program Status still runs, but `wait` only sees it when its program exits.
+
+## The script
+
+`rex-worker.lua` sits next to this file. In Claude Code its path is `${CLAUDE_SKILL_DIR}/rex-worker.lua`; in other agents, use the directory this `SKILL.md` was loaded from. Run it with `rex do`:
+
+```sh
+W="${CLAUDE_SKILL_DIR}/rex-worker.lua"
+rex do "$W" op=start name=review-api cwd=. brief_file=briefs/review-api.md \
+  cmd='codex --add-dir "$(dirname "$REX_WORKER_OUT")" "$(cat "$REX_WORKER_BRIEF")"'
+rex do "$W" op=wait 2>/dev/null
+rex do "$W" op=reply name=review-api text="Use option B."
+rex do "$W" op=close
+```
+
+Every op prints one JSON object on stdout. `wait` also prints a `listening:` line on stderr, so parse stdout only. Pass arguments as `key=value`, or as JSON with `--args @args.json` when a value holds quotes that are hard to nest.
+
+| Op | Arguments | What it does |
+| --- | --- | --- |
+| `start` | `name cmd`, `brief` or `brief_file`, and optionally `placement window_close cwd worktree branch base run session` | Starts the worker's command in a minimized floating pane, a background tab, or a hidden terminal with a status row. |
+| `wait` | optionally `names timeout all` | Blocks until a worker finishes, needs the orchestrator, or fails. |
+| `reply` | `name` and `text`, `text_file` or `keys` | Types into the worker's terminal: text and Enter, or named keys for pickers. |
+| `show` | `name` and optionally `anchor` | Shows the worker's terminal as a split below the orchestrator's pane, or below the `anchor` block. In windows placement, switches to the worker's tab; in floating placement, restores its pane. |
+| `hide` | `name` | Hides the worker's terminal again, or minimizes its floating pane. It keeps running. Windows placement refuses it. |
+| `close` | optionally `names force` | Ends workers, closes their terminals, tabs and floating panes, and removes their rows. |
+| `list` | optionally `all` | Shows every open worker, or every worker with `all=true`, with its current state. |
+
+## Start a worker
+
+`start` arguments:
+
+- `name` is lowercase kebab case, at most 32 characters, and unique among open workers. See [Name workers](#name-workers).
+- `cmd` is the command line that starts the agent. The script runs it with `sh -c` in the worker's terminal, after the user's login shell has set up `PATH`. The script adds nothing to it, so the orchestrator chooses the agent, model, permission mode and every other flag.
+- `brief` holds the brief's text; `brief_file` names a file that holds it. The script saves it as `<run>/<name>/brief.md`, with every `$REX_WORKER_OUT` replaced by the result file's path.
+- `placement=floating` (the default) runs the worker in a minimized floating pane over the orchestrator's window; `placement=windows` runs it in its own background tab; `placement=rows` runs it in a hidden terminal with a status row. See [Where workers show up](#where-workers-show-up).
+- `window_close=auto` (the default) lets `close` close a windows worker's tab or a floating worker's pane; `window_close=manual` leaves it open. Rows placement ignores it.
+- `cwd` defaults to the current directory.
+- `worktree=true` creates a git worktree beside the repository, `<repo>-<name>`, on branch `rex-workers/<name>` (or `branch=`), from `base=` or `HEAD`, and starts the worker there.
+- `session=` puts the worker's terminal in another Rex session. A floating pane then opens in that session's active window. In rows placement, its status row still goes under the orchestrator's pane, and `show` needs `anchor=` naming a block in that session. `run=` overrides the run directory.
+
+The worker's environment has `REX_WORKER_BRIEF`, the path of `brief.md`, and `REX_WORKER_OUT`, the path of `out.md`, the file its result goes in. Pass the brief to the agent as its first prompt with `"$(cat "$REX_WORKER_BRIEF")"`. These command lines are examples, tested with each agent; adjust the model and permissions to the job:
+
+```sh
+claude --model sonnet --add-dir "$(dirname "$REX_WORKER_OUT")" --permission-mode acceptEdits "$(cat "$REX_WORKER_BRIEF")"
+codex --add-dir "$(dirname "$REX_WORKER_OUT")" "$(cat "$REX_WORKER_BRIEF")"
+copilot --model auto --add-dir "$(dirname "$REX_WORKER_OUT")" -i "$(cat "$REX_WORKER_BRIEF")"
+```
+
+`out.md` sits outside the project, so give the agent write access to its directory, as `--add-dir` does above. Without it, the worker stops at a permission prompt when it writes its result.
+
+### Pick the agent, model and effort
+
+The agent builds each worker's `cmd` when it starts the worker, from the saved `work` preference, or `review` for a reviewer. Each holds up to three optional fields: `agent`, `model` and `effort`. The agent turns `model` and `effort` into that agent's own flags from what it knows of the agent's CLI, such as `--model` and `--effort` for Claude Code, `-m` and `-c model_reasoning_effort=<level>` for Codex, and `--model` and `--reasoning-effort` for Copilot. Then it adds what every worker needs: `--add-dir` for the result directory, the permission mode the job calls for, and the brief as the first prompt.
+
+For every field the preference leaves out, the agent picks a value per job to fit the task: a stronger model and more effort for a hard design or a tricky bug, a faster one for a mechanical edit. For a reviewer, it picks an agent other than the one that wrote the code.
+
+When a field names an agent that isn't on the PATH, or a model the agent rejects, the agent tells the user and picks another. An agent that fails to start on an unknown model shows `error` in `wait`; read `screen` to tell that case apart from a failure in the work.
+
+The run directory defaults to `$TMPDIR/rex-workers/<session id>/`. Each worker gets `<run>/<name>/` with `brief.md`, `out.md`, earlier turns' results as `out.N.md`, and `meta.json`.
+
+## Wait for workers
+
+`wait` listens to Rex's events for the workers' terminals and never polls. Without `names`, it waits on every open worker. It returns as soon as one worker settles, or once all of them have with `all=true`. It reports each change in a worker's state once, so the next `wait` waits for something new.
+
+It returns one entry per worker:
+
+- `result` says what to do next: `finished`, `attention`, `failed`, or `working` for a worker that hasn't settled yet.
+- `state`, `kind` and `msg` come from the worker's own report. `state` is `working`, `done`, `blocked`, `idle` or `error`, or `starting` before its first report, `exited` after its program ends, and `closed` once its terminal is gone.
+- `out` and `out_exists` say where the result goes and whether the worker wrote it.
+- `screen` holds the last 40 non-empty lines of the worker's terminal, so the orchestrator can read a question asked in plain text or a prompt the agent drew.
+
+| `result` | When |
+| --- | --- |
+| `finished` | `done` with `out.md` written, or the program exited 0 after writing it. |
+| `attention` | `blocked`, `idle` for more than 3 seconds, or `done` without `out.md`, which usually means the worker asked something in plain text and is waiting. |
+| `failed` | `error`, the program exited without a result, or the terminal closed. |
+
+Its exit status is 0 when every settled worker finished (or there was nothing to wait on), 3 when any failed, 4 when any needs attention and none failed, 5 on a timeout with nothing settled, and 1 when the script itself fails. The default timeout is 540 seconds, which fits under a 10-minute shell-tool limit; on a timeout, run `wait` again.
+
+## Reply to a worker
+
+`reply name=<n> text="..."` types the text into the worker's terminal and presses Enter as a separate keystroke, so the agent takes it as a new message. `text_file=` reads the text from a file.
+
+`reply name=<n> keys=down,enter` sends keys for pickers and prompts: `up`, `down`, `left`, `right`, `enter`, `esc`, `tab`, `space`, `backspace` and `ctrl-c` by name, and anything else, such as `1` or `y`, as typed. Read `screen` first to see which option is selected.
+
+When `out.md` exists, `reply` moves it to `out.N.md`, so `out.md` always belongs to the current turn.
+
+## Name workers
+
+Name each worker for what it's doing, in two to four plain lowercase words joined by hyphens, such as `review-api`, `checkout-copy` or `fix-focus-rings`. Names are labels for people; nothing in the script depends on them. Number parallel variants of the same job (`banner-option-1`, `banner-option-2`), and never reuse a name in the same run while its terminal is open.
+
+## Where workers show up
+
+The agent passes the saved `placement` to every `start` as `placement=`. In every placement, starting a worker never takes focus, the worker's terminal is labeled with its name, and `rex capture -b review-api --trim` shows its whole screen. `wait`, `reply`, `list`, worktrees and nested workers work the same in each.
+
+**Floating** (`placement=floating`, the default). Each worker runs in a floating pane over the orchestrator's window, labeled with its name and minimized at once to a chip in the window's bottom-right corner. Rex's tab popover lists the pane as its own row with the agent's icon and state, so the script adds no row under the orchestrator's pane and starts no watcher. `op=show` restores the pane, and `op=hide` minimizes it again. Neither moves focus.
+
+**Windows** (`placement=windows`). Each worker runs in its own tab, labeled with its name and opened in the background. Rex shows the agent's own icon and state on that tab, so the script adds no row and starts no watcher. `op=show` switches to the worker's tab; `op=hide` refuses, since the user switches tabs instead.
+
+**Rows** (`placement=rows`). Each worker runs in a hidden terminal that belongs to no window, so starting one opens no tab. The user sees the worker as a status row nested under the orchestrator's pane in Rex's tab popover, titled with its name, with the agent's own icon and message: a spinner while it works, a question or permission symbol when it's blocked, then done or an error. A small watcher, a second hidden terminal labeled `<name>:watch`, keeps the row current whether or not `wait` is running, and exits when the worker's terminal closes. `op=show name=review-api` puts the worker's terminal in a split below the orchestrator's pane for the user to watch, and `op=hide` takes it out again. Show a worker when the user asks to watch it, or to show them a failure.
+
+**Closing tabs and panes.** `window_close` covers both windows and floating placement. `close` closes the worker's tab or floating pane, unless the worker started with `window_close=manual`: then `close` stops tracking the worker and leaves its tab or pane open, with the agent still running, so the user can read it, keep typing to it, and close it by hand. `list all=true` shows such a worker as `closed` with `left_open: true`. `close` still skips a worker that is working unless the agent passes `force=true`; under `manual`, `force=true` stops tracking it and leaves the agent running in its tab or pane. A tab or pane left open keeps its label, so a new worker can't reuse that name until the user closes it. The agent never closes a tab or pane because its worker reported `done`: agents report `done` after every turn, and the orchestrator may still reply.
+
+Nested workers inherit their parent's `placement` and `window_close` unless their `start` passes others.
+
+The script adds and removes the rows; the agent never writes status records for workers itself.
+
+## Write the brief
+
+A worker knows only its brief and the files it reads. Write each brief to a file and pass it with `brief_file=`. Every brief covers:
+
+1. **Goal.** One or two sentences on what to produce and why.
+2. **Where.** The repository or worktree, the branch, and the files to read first, such as `AGENTS.md` and a spec.
+3. **Scope.** The files or areas it owns, and what it must not touch. When workers run in parallel on one checkout, name the boundary explicitly.
+4. **Constraints.** Project rules that apply: no commits, no pushes, test commands, style rules.
+5. **Output.** Exactly what the result must contain, such as a list of findings with file and line, or a summary of changed files and test results. End the brief with: "Write your result to `$REX_WORKER_OUT`, then stop." The script puts the real path in its place. The result file is all the orchestrator reads.
+6. **Questions.** Include this paragraph verbatim:
+
+   > If you reach a decision you can't make from this brief and the code, stop and ask. Use your tool for asking the user a question if you have one; otherwise ask in plain text, with the options you see, and end your turn. Don't guess, and don't do the rest of the work first.
+
+Keep briefs self-contained. Don't write "as discussed" or refer to this conversation.
+
+## Saved preferences
+
+Two YAML files hold the choices the user doesn't want to make on every run:
+
+- `~/.config/rex-workers/config.yaml` holds the user's defaults.
+- `.rex-workers.yaml` at the repository root holds the project's choices. A team can commit it.
+
+The agent reads both before it plans the work. A key in the project file wins over the same key in the user file, and what the user says in the conversation wins over both. Every key is optional; without one, the agent does what the rest of this skill describes. The script never reads these files, so the agent passes each value on itself, such as the saved timeout as `timeout=` to `wait`.
+
+```yaml
+# Where workers run: floating | windows | rows
+placement: floating
+# With windows or floating placement, whether close closes the worker's tab or pane: auto | manual
+window_close: auto
+# Agent, model and effort for workers. Each field is optional.
+work:
+  agent: claude
+  model: sonnet
+  effort: medium
+# Agent, model and effort for the review round. Each field is optional.
+review:
+  agent: codex
+  effort: high
+# When a worker gets its own git worktree: always | parallel-writers | never
+worktrees: parallel-writers
+# How to answer a folder trust prompt in a new worktree: ask | session
+trust: ask
+# Default timeout= for wait, in seconds.
+timeout: 540
+# Anything else, in plain text.
+context: |
+  Use Codex to review anything in Rust.
+```
+
+| Key | What the agent does with it |
+| --- | --- |
+| `placement` | Passes it as `placement=` to every `start`: `floating` (the default), `windows` or `rows`. See [Where workers show up](#where-workers-show-up). |
+| `window_close` | Passes it as `window_close=` to every `start` under `placement: windows` or `floating`: `auto` (the default) or `manual`. Rows placement ignores it. |
+| `work` | Builds each worker's `cmd` from its `agent`, `model` and `effort`, and picks any field it leaves out to fit the job. See [Pick the agent, model and effort](#pick-the-agent-model-and-effort). |
+| `review` | Builds each reviewer's `cmd` the same way. If `review.agent` names the agent that wrote the code, the agent asks the user which agent reviews. Without `review.agent`, it picks an agent other than the author. |
+| `worktrees` | `always` gives every worker that edits files `worktree=true`. `parallel-writers` follows step 3 of [Run the work](#run-the-work). `never` starts every worker in the checkout, so the agent gives parallel writers disjoint files or runs them in order. |
+| `trust` | `ask` leaves every trust prompt to the user. `session` lets the agent answer a folder trust prompt in a new worktree with the agent's session-only option. See [Prompts](#prompts). |
+| `timeout` | Passes it as `timeout=` to every `wait`. |
+| `context` | Follows it while planning, as standing instructions from the user. |
+
+When a file has a key this table doesn't list, or a value outside the ones listed, the agent tells the user and ignores that value. When a file doesn't parse, the agent tells the user and ignores the file.
+
+`config.template.yaml`, next to this file, lists every key with its allowed values and default. [Set up with init](#set-up-with-init) walks the user through it.
+
+When the agent has to ask the user one of these choices, it offers to save the answer: to `.rex-workers.yaml` when the choice is about this project, otherwise to the user file. It saves only after the user says yes, and creates the file if needed. It changes only that one key and keeps every comment and other key.
+
+The agent never asks for `work` or `review`. When the user says which agent, model or effort to use for workers or for review, during a run or after it, the agent offers to save it to `work` or `review` the same way. It saves only the fields the user named, such as `review.agent` alone, and keeps the map's other fields.
+
+## Set up with init
+
+When the user says "rex workers init", "/rex-workers init" or "set up rex-workers", the agent runs this flow instead of starting workers:
+
+1. **Ask where to save:** the project, as `.rex-workers.yaml` at the repository root, or the user's defaults, as `~/.config/rex-workers/config.yaml`. Outside a git repository, only the user file applies.
+2. **Read both files**, if they exist, for the current values.
+3. **Ask about each key** in the order of `config.template.yaml`: `placement`, then `window_close` only when the answer is `windows` or `floating`, then `worktrees`, `trust` and `timeout`, and `context` if the user wants to add standing instructions. Offer the current value, or the default, with the allowed values. Ask several keys in one message where the agent's question tool allows it. The user can skip any key.
+4. **Write the file.** For a new file, copy `config.template.yaml` and uncomment each answered key with its answer. Leave skipped keys commented out, since a set key in the project file overrides the user file even when it holds the default. For an existing file, change or add only the answered keys, and keep every comment and other key. Create `~/.config/rex-workers/` if needed.
+5. **Check the result** against the template: every set key is known and every value allowed. Then show the user the whole file.
+
+Init doesn't ask about `work` or `review`. The user can set them by hand in the file, or the agent offers to save them later, when the user names an agent, model or effort. Without them, the agent picks per job.
+
+Init never starts a worker, and the agent doesn't commit the project file; the user decides whether the team shares it.
+
+## Run the work
+
+1. **Read the saved preferences.** See [Saved preferences](#saved-preferences).
+2. **Split the work.** Run independent jobs in parallel. Run dependent jobs in order, one fresh worker per step, such as one per task group of a spec; the files carry context between them.
+3. **Isolate parallel writers.** Give each parallel worker that edits files `worktree=true`, unless the briefs give them disjoint files. Read-only workers can share a checkout. A saved `worktrees` value replaces this rule.
+4. **Start** every worker, with a `cmd` built from the saved `work` fields and the agent's own picks for the rest, and with the saved `placement` and `window_close` when there are any. Then tell the user in one line which workers started, what each is doing, and which agent and model each runs.
+5. **Wait** with `op=wait`, passing the saved `timeout` as `timeout=` when there is one. Don't sleep, and don't capture the screen in a loop.
+6. **Handle each result:**
+   - `finished`: read `out.md`.
+   - `attention` with `kind=question`, or `done` without `out.md`: read `msg` and `screen` for the question. Answer it from the brief, the code or the conversation if you can. If the decision belongs to the user, ask them. Then `reply`, and wait again.
+   - `attention` with `kind=permission`, or `idle`: the agent shows a prompt, such as a folder trust prompt or approval for a command. See [Prompts](#prompts).
+   - `failed`: read `screen`, and the whole terminal with `rex capture -b <name> --trim`. Fix the brief and start a new worker, or report the failure.
+   - `working` after a timeout: run `wait` again. If a worker looks stuck, read its screen before closing it with `force=true`.
+7. **Review** the work, with a `cmd` built from the saved `review` fields when there are any. See [Review round](#review-round).
+8. **Close** with `op=close`. Under `window_close: manual`, the workers' tabs or floating panes stay open for the user. A worker that has finished stays open at its prompt until it is closed, because it's an interactive session. `close` skips workers that are still working unless you pass `force=true`. Every worker the orchestrator started must be closed before it reports success.
+9. **Report** to the user: what each worker produced, the review findings and what was done about them, and anything left open, such as worktrees or branches.
+
+## Prompts
+
+Agents ask before they trust a new folder, run a hook, or take an action their permissions don't cover. The script never answers a prompt on its own.
+
+- **Read the prompt** from `screen`. Codex reports its startup prompts as records with ids such as `startup/trust` and `startup/hooks`, which show up in `msg`.
+- **Ask the user** about anything that grants trust or permission, unless they already decided in the conversation. Then `reply` with the keys for their choice.
+- **Answer a trust prompt without asking only under `trust: session`.** When the saved preferences set it, the agent answers a folder trust prompt in a new worktree itself, with the option that trusts the folder for this session only. It never picks an option that remembers the folder. When the prompt offers no session-only option, the agent asks the user.
+- **Prefer the narrowest option**, such as "Yes" for this session over "Yes, and remember this folder", unless the user chose otherwise.
+- **Expect a trust prompt in every new worktree**, since it's a folder the agent hasn't seen. Some agents report it as `blocked` with `kind=permission`; Copilot reports it as `idle`.
+
+## Review round
+
+After any job that changed code, start a reviewer that runs a different agent from the one that wrote the code. A review by the same agent catches less. The agent takes the reviewer's agent, model and effort from the saved `review` fields and picks the rest; without `review.agent`, it picks an agent other than the author. When `review.agent` names the author's agent, it asks the user which agent reviews.
+
+- Point it at the diff (`git diff <base>...<branch>` in the worktree, or the changed files) and the spec or brief the author worked from.
+- Ask for findings only: each with file, line, what's wrong, and a concrete fix, ranked by severity. Ask it to say plainly when it finds nothing.
+- For a large change, split the review by concern into parallel reviewers, such as API, call sites and visuals, as long as each has a clear area.
+
+Then merge the findings yourself: drop duplicates and anything the code disproves, and verify each remaining one before acting. Send the real findings to the author with `reply` when its context helps, or to a new worker that fixes them. Review once more after a fix only if the fix was substantial.
+
+## Workers that run their own workers
+
+Any worker can start workers of its own, one level down. Use this when one part of the job is big enough to crowd your context, such as one spec's implement, review and fix loop while you coordinate several specs. For anything smaller, start the workers yourself; every extra level loses detail in the handoff.
+
+To hand off a part this way, write its brief as an orchestrator's brief, and tell the worker to load this skill and run the script as `rex do "$REX_WORKERS_SCRIPT" …`. The script gives every worker its session, its own run directory and that path, so the worker's calls need no `session=` or `run=`. It also passes down your pane, so the worker's own workers open over your window, or in rows placement appear as rows under its row, as `<worker>/<name>`, on your pane. They also inherit its placement.
+
+- **Depth is capped.** Your workers can start workers; theirs can't, and the script refuses if they try.
+- **Questions travel up.** A worker that can't answer its own worker's question asks you. You answer it or ask the user, and it replies to the worker below.
+- **Cleanup cascades.** Closing a worker also closes anything it started and left open, with their panes, tabs, watchers and rows.
+- **The result is a rollup.** Ask for exactly these sections in its `out.md`, so you can act on it without opening its workers' output:
+  1. **Result:** what was done, in two or three sentences.
+  2. **Changes:** files changed, and any worktrees and branches, with paths.
+  3. **Decisions:** choices it made that the brief didn't settle, each with a reason.
+  4. **Review:** findings from its review round, and what was fixed or left.
+  5. **Open:** anything unfinished, failing or waiting on someone.
+
+## Several workers on one brief
+
+Start several workers on the same brief only on purpose: to compare agents or models, or to get different design options. Give each a numbered name, compare their results side by side for the user, and say which you'd pick and why. Never start duplicates to retry a worker; reply to it or start a fresh one instead.
+
+## Worktrees
+
+The script creates worktrees and never removes them, because they hold the work. After the work is merged into the target branch or discarded, remove each one with `git worktree remove <path>` and delete its branch. If the user wants to review first, leave them and list the paths in the report.
+
+## Gotchas
+
+- **Rows belong to the orchestrator's process.** In rows placement, the script writes each worker's row to the orchestrator pane's tty, with an `id` per worker, and never touches the pane's own record, which has no `id`. Rex drops working and blocked rows when the pane's foreground program exits, so they vanish if the orchestrating agent quits while workers run. Done and error rows stay until cleared.
+- **`done` doesn't mean finished.** An agent reports `done` at the end of every turn, including a turn that ends with a question in plain text. Check `out_exists`, and read `screen` when it's false.
+- **Agents report `idle` for a moment at startup.** `wait` counts `idle` only after it has held for 3 seconds.
+- **Records outlive the agent.** `done` and `error` stay on the worker's terminal after its program exits, so an agent that failed to start, such as on an unknown model, shows `error` until the worker is closed.
+- **Closing a worker's terminal by other means**, such as `rex block close`, counts as `failed` with `state=closed`. Its row shows an error until `close` removes it.
+- **Text with a trailing newline** is sent without it; `reply` presses Enter itself.

@@ -1,5 +1,24 @@
 # Changelog
 
+## rex-workers v0.1.0 — 2026-12-11
+
+- **New plugin:** runs coding agents such as Claude Code, Codex and Copilot as interactive workers in Rex terminals
+- `rex-worker.lua` starts, waits on, replies to, shows, hides and closes workers with `rex do`, and prints JSON
+- Workers start from a command line the orchestrator writes, with the brief and result paths in `REX_WORKER_BRIEF` and `REX_WORKER_OUT`; the script holds no per-agent flags
+- `placement` runs workers in minimized floating panes over the orchestrator's window (`floating`, the default), in background tabs (`windows`) or hidden with status rows (`rows`); a floating pane or tab shows the agent's own status, `show` restores the pane or switches to the tab, `hide` minimizes the pane, and nested workers inherit the placement
+- `window_close: manual` makes `close` stop tracking a windows or floating worker and leave its tab or pane open for the user; `auto`, the default, closes it
+- In rows placement, each worker appears as a status row under the orchestrator's pane in Rex's tab popover, mirrored from the status the agent reports with OSC 7501 and kept current by a watcher that follows Rex events
+- `wait` follows the same events and returns when a worker finishes, asks a question, shows a prompt or fails, with the end of its screen
+- `reply` types an answer, or keys for a picker, into the worker's terminal, and the worker continues in the same session
+- The script never answers trust or permission prompts; the orchestrator asks the user
+- In rows placement, `show` puts a worker's terminal in a split below the orchestrator's pane, and `hide` takes it out again
+- Saying "rex workers init" asks about placement, closing, worktrees, trust, the timeout and context, and writes the project or user file from `config.template.yaml`
+- Optional git worktree per worker for parallel writers
+- Any worker can start its own workers one level down, which inherit its placement, and roll up to its parent; closing a worker closes what it left open
+- The agent reads saved preferences from `~/.config/rex-workers/config.yaml` and the project's `.rex-workers.yaml`: the agent, model and effort for workers and reviewers, worktree use, session-only trust for new worktrees, the `wait` timeout and free-text context. It offers to save an answer the user gives, or the agent, model or effort the user names, and saves only with their yes
+- The agent builds each worker's command line from the saved agent, model and effort, maps them to that agent's flags, and picks any missing field to fit the job
+- The skill covers worker names, briefs, command lines for several agents, prompts and a review round by a different agent
+
 ## Marketplace — 2026-11-09
 
 - Every skill also installs into Codex, Cursor and other agents with `npx skills add dylan/skills`; each marketplace entry lists its skills so the `skills` CLI groups them by plugin

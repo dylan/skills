@@ -50,6 +50,17 @@
         "name": "Dylan"
       },
       "keywords": ["prompting", "prompt-rewrite", "expertise", "primary-sources", "verification", "scope", "rigor"]
+    },
+    {
+      "name": "rex-workers",
+      "source": "./plugins/rex-workers",
+      "skills": ["./skills/rex-workers"],
+      "description": "Runs coding agents such as Claude Code, Codex and Copilot as interactive workers in Rex, in minimized floating panes, background tabs or hidden status rows: start them from a brief, follow the status they report, answer their questions, review their work with a different agent, and close them when done.",
+      "version": "0.1.0",
+      "author": {
+        "name": "Dylan"
+      },
+      "keywords": ["rex", "orchestration", "workers", "agents", "claude-code", "codex", "copilot", "code-review", "terminal"]
     }
   ]
 }
