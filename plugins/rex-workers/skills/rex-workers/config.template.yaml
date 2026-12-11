@@ -4,9 +4,9 @@
 # Every key is optional. A commented-out key keeps its default and leaves the other
 # file's value in force, so uncomment only the keys you want to set here.
 
-# Where workers run: floating (a minimized floating pane each) | windows (a background tab each) | rows (hidden, a row each under the agent's pane)
+# Where workers run: floating (a minimized floating pane each) | windows (a background tab each)
 # placement: floating
-# With windows or floating placement, whether close closes the worker's tab or pane: auto | manual (leaves it open to read and close by hand)
+# Whether close closes the worker's tab or pane: auto | manual (leaves it open to read and close by hand)
 # window_close: auto
 # Agent, model and effort for workers. Init doesn't ask; set them here by hand, or let the
 # agent save them when you name one. Every field is optional; the agent picks a missing one per job.
