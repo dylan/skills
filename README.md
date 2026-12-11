@@ -93,15 +93,15 @@ The `/prove` skill tests finished work. It splits a result into testable claims 
 
 ## rex-workers
 
-Runs Claude Code and Codex workers in hidden terminals of the [Rex](https://www.superlogical.com/rex) terminal. The agent you're talking to becomes the orchestrator: it writes a brief for each job, starts the workers, waits for them, has a different model review the work, and closes every worker it started.
+Runs coding agents such as Claude Code, Codex and Copilot as workers in hidden terminals of the [Rex](https://www.superlogical.com/rex) terminal. The agent you're talking to becomes the orchestrator: it writes a brief for each job, starts the workers, answers them when they stop for input, has a different agent review the work, and closes every worker it started.
 
 ```sh
 /plugin install rex-workers@dylan    # Claude Code
 npx skills add dylan/skills --skill rex-workers    # any agent
 ```
 
-The skill needs a Rex terminal and the `rex` CLI, plus `claude` or `codex` for the workers. It was tested with Rex 1.0.1 on macOS.
+The skill needs a Rex terminal and the `rex` CLI, plus each worker's agent on the PATH. It was tested with Rex 1.0.1 on macOS, with Claude Code, Codex and Copilot as workers.
 
-The `rex-workers` skill drives `rex-worker.lua`, a script it runs with `rex do`. Each worker runs in a hidden terminal and shows up as a status row under the agent's pane in Rex's tab popover: running, done, failed or waiting on a question. The agent can show a worker's terminal in a split when you want to watch it, and hide it again. Workers post those rows with Rex's Program Status Protocol (OSC 7501), writing to the agent's pane instead of their own terminal. The script waits on Rex's exit events instead of polling, and prints JSON results. A worker that can't make a decision stops with a question; the orchestrator answers it or asks you, then resumes the same worker session with its context intact. Parallel workers that write code can each get their own git worktree. The skill also covers writing a brief a worker can follow, choosing between Claude and Codex, and running a review round with the model that didn't write the code.
+The `rex-workers` skill drives `rex-worker.lua`, a script it runs with `rex do`. Each worker is an ordinary interactive agent session, started from a command line the orchestrator writes, in a hidden terminal. The agents report their own state through Rex's Program Status Protocol (OSC 7501): working, done, waiting on a question or a permission, or failed. The script follows those reports through Rex events, without polling, and shows each worker as a status row under the orchestrator's pane in Rex's tab popover. When a worker asks something or shows a prompt, `wait` returns with the question and the end of its screen; the orchestrator answers it or asks you, then types the answer into the worker's terminal, and the worker carries on in the same session. The script never answers a trust or permission prompt on its own. The agent can show a worker's terminal in a split when you want to watch it, and hide it again. Parallel workers that write code can each get their own git worktree. The skill also covers writing a brief a worker can follow and running a review round with an agent that didn't write the code.
 
 Any worker can also start workers of its own, one level down, and hand back one rollup: results, changes, decisions, review findings and anything still open. The script caps the depth there, and closing a worker also closes whatever it started. Worker names are plain descriptions of the job; nothing depends on them.
