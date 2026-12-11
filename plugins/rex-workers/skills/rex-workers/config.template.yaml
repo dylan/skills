@@ -8,10 +8,22 @@
 # placement: floating
 # With windows or floating placement, whether close closes the worker's tab or pane: auto | manual (leaves it open to read and close by hand)
 # window_close: auto
-# Command line the agent starts workers with; the agent adds --add-dir and the brief. No default.
-# work: claude --model sonnet
-# Command line, or agent, for the review round; use an agent other than the one in work. No default.
-# review: codex
+# Agent, model and effort for workers. Init doesn't ask; set them here by hand, or let the
+# agent save them when you name one. Every field is optional; the agent picks a missing one per job.
+# work:
+#   # Agent CLI to run, such as claude, codex or copilot.
+#   agent: claude
+#   # Model name the agent accepts.
+#   model: sonnet
+#   # Reasoning effort, in the agent's own levels, such as low | medium | high.
+#   effort: medium
+# Agent, model and effort for the review round, with the same optional fields as work.
+# review:
+#   # Agent CLI to run. Without one, the agent picks one other than the code's author;
+#   # when it names the author's agent, the agent asks you.
+#   agent: codex
+#   # Reasoning effort, in the agent's own levels.
+#   effort: high
 # When a worker gets its own git worktree: always | parallel-writers | never
 # worktrees: parallel-writers
 # How to answer a folder trust prompt in a new worktree: ask | session (trust it for this session only)

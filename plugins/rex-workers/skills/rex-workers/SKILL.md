@@ -60,6 +60,14 @@ copilot --model auto --add-dir "$(dirname "$REX_WORKER_OUT")" -i "$(cat "$REX_WO
 
 `out.md` sits outside the project, so give the agent write access to its directory, as `--add-dir` does above. Without it, the worker stops at a permission prompt when it writes its result.
 
+### Pick the agent, model and effort
+
+The agent builds each worker's `cmd` when it starts the worker, from the saved `work` preference, or `review` for a reviewer. Each holds up to three optional fields: `agent`, `model` and `effort`. The agent turns `model` and `effort` into that agent's own flags from what it knows of the agent's CLI, such as `--model` and `--effort` for Claude Code, `-m` and `-c model_reasoning_effort=<level>` for Codex, and `--model` and `--reasoning-effort` for Copilot. Then it adds what every worker needs: `--add-dir` for the result directory, the permission mode the job calls for, and the brief as the first prompt.
+
+For every field the preference leaves out, the agent picks a value per job to fit the task: a stronger model and more effort for a hard design or a tricky bug, a faster one for a mechanical edit. For a reviewer, it picks an agent other than the one that wrote the code.
+
+When a field names an agent that isn't on the PATH, or a model the agent rejects, the agent tells the user and picks another. An agent that fails to start on an unknown model shows `error` in `wait`; read `screen` to tell that case apart from a failure in the work.
+
 The run directory defaults to `$TMPDIR/rex-workers/<session id>/`. Each worker gets `<run>/<name>/` with `brief.md`, `out.md`, earlier turns' results as `out.N.md`, and `meta.json`.
 
 ## Wait for workers
@@ -138,10 +146,15 @@ The agent reads both before it plans the work. A key in the project file wins ov
 placement: floating
 # With windows or floating placement, whether close closes the worker's tab or pane: auto | manual
 window_close: auto
-# Command line the agent starts workers with.
-work: claude --model sonnet
-# Command line, or agent, for the review round.
-review: codex
+# Agent, model and effort for workers. Each field is optional.
+work:
+  agent: claude
+  model: sonnet
+  effort: medium
+# Agent, model and effort for the review round. Each field is optional.
+review:
+  agent: codex
+  effort: high
 # When a worker gets its own git worktree: always | parallel-writers | never
 worktrees: parallel-writers
 # How to answer a folder trust prompt in a new worktree: ask | session
@@ -157,8 +170,8 @@ context: |
 | --- | --- |
 | `placement` | Passes it as `placement=` to every `start`: `floating` (the default), `windows` or `rows`. See [Where workers show up](#where-workers-show-up). |
 | `window_close` | Passes it as `window_close=` to every `start` under `placement: windows` or `floating`: `auto` (the default) or `manual`. Rows placement ignores it. |
-| `work` | Builds each worker's `cmd` from it, adding what the job needs, such as `--add-dir` for the result directory and the brief as the first prompt. See [Start a worker](#start-a-worker). |
-| `review` | Starts the review round with it. If it names the agent that wrote the code, the agent asks the user which agent reviews. |
+| `work` | Builds each worker's `cmd` from its `agent`, `model` and `effort`, and picks any field it leaves out to fit the job. See [Pick the agent, model and effort](#pick-the-agent-model-and-effort). |
+| `review` | Builds each reviewer's `cmd` the same way. If `review.agent` names the agent that wrote the code, the agent asks the user which agent reviews. Without `review.agent`, it picks an agent other than the author. |
 | `worktrees` | `always` gives every worker that edits files `worktree=true`. `parallel-writers` follows step 3 of [Run the work](#run-the-work). `never` starts every worker in the checkout, so the agent gives parallel writers disjoint files or runs them in order. |
 | `trust` | `ask` leaves every trust prompt to the user. `session` lets the agent answer a folder trust prompt in a new worktree with the agent's session-only option. See [Prompts](#prompts). |
 | `timeout` | Passes it as `timeout=` to every `wait`. |
@@ -170,15 +183,19 @@ When a file has a key this table doesn't list, or a value outside the ones liste
 
 When the agent has to ask the user one of these choices, it offers to save the answer: to `.rex-workers.yaml` when the choice is about this project, otherwise to the user file. It saves only after the user says yes, and creates the file if needed. It changes only that one key and keeps every comment and other key.
 
+The agent never asks for `work` or `review`. When the user says which agent, model or effort to use for workers or for review, during a run or after it, the agent offers to save it to `work` or `review` the same way. It saves only the fields the user named, such as `review.agent` alone, and keeps the map's other fields.
+
 ## Set up with init
 
 When the user says "rex workers init", "/rex-workers init" or "set up rex-workers", the agent runs this flow instead of starting workers:
 
 1. **Ask where to save:** the project, as `.rex-workers.yaml` at the repository root, or the user's defaults, as `~/.config/rex-workers/config.yaml`. Outside a git repository, only the user file applies.
 2. **Read both files**, if they exist, for the current values.
-3. **Ask about each key** in the order of `config.template.yaml`: `placement`, then `window_close` only when the answer is `windows` or `floating`, then `work`, `review`, `worktrees`, `trust`, `timeout` and `context`. Offer the current value, or the default, with the allowed values. Ask several keys in one message where the agent's question tool allows it. The user can skip any key.
+3. **Ask about each key** in the order of `config.template.yaml`: `placement`, then `window_close` only when the answer is `windows` or `floating`, then `worktrees`, `trust` and `timeout`, and `context` if the user wants to add standing instructions. Offer the current value, or the default, with the allowed values. Ask several keys in one message where the agent's question tool allows it. The user can skip any key.
 4. **Write the file.** For a new file, copy `config.template.yaml` and uncomment each answered key with its answer. Leave skipped keys commented out, since a set key in the project file overrides the user file even when it holds the default. For an existing file, change or add only the answered keys, and keep every comment and other key. Create `~/.config/rex-workers/` if needed.
 5. **Check the result** against the template: every set key is known and every value allowed. Then show the user the whole file.
+
+Init doesn't ask about `work` or `review`. The user can set them by hand in the file, or the agent offers to save them later, when the user names an agent, model or effort. Without them, the agent picks per job.
 
 Init never starts a worker, and the agent doesn't commit the project file; the user decides whether the team shares it.
 
@@ -187,7 +204,7 @@ Init never starts a worker, and the agent doesn't commit the project file; the u
 1. **Read the saved preferences.** See [Saved preferences](#saved-preferences).
 2. **Split the work.** Run independent jobs in parallel. Run dependent jobs in order, one fresh worker per step, such as one per task group of a spec; the files carry context between them.
 3. **Isolate parallel writers.** Give each parallel worker that edits files `worktree=true`, unless the briefs give them disjoint files. Read-only workers can share a checkout. A saved `worktrees` value replaces this rule.
-4. **Start** every worker, with the saved `work` command line, `placement` and `window_close` when there are any, then tell the user in one line which workers started and what each is doing.
+4. **Start** every worker, with a `cmd` built from the saved `work` fields and the agent's own picks for the rest, and with the saved `placement` and `window_close` when there are any. Then tell the user in one line which workers started, what each is doing, and which agent and model each runs.
 5. **Wait** with `op=wait`, passing the saved `timeout` as `timeout=` when there is one. Don't sleep, and don't capture the screen in a loop.
 6. **Handle each result:**
    - `finished`: read `out.md`.
@@ -195,7 +212,7 @@ Init never starts a worker, and the agent doesn't commit the project file; the u
    - `attention` with `kind=permission`, or `idle`: the agent shows a prompt, such as a folder trust prompt or approval for a command. See [Prompts](#prompts).
    - `failed`: read `screen`, and the whole terminal with `rex capture -b <name> --trim`. Fix the brief and start a new worker, or report the failure.
    - `working` after a timeout: run `wait` again. If a worker looks stuck, read its screen before closing it with `force=true`.
-7. **Review** the work, with the saved `review` agent when there is one. See [Review round](#review-round).
+7. **Review** the work, with a `cmd` built from the saved `review` fields when there are any. See [Review round](#review-round).
 8. **Close** with `op=close`. Under `window_close: manual`, the workers' tabs or floating panes stay open for the user. A worker that has finished stays open at its prompt until it is closed, because it's an interactive session. `close` skips workers that are still working unless you pass `force=true`. Every worker the orchestrator started must be closed before it reports success.
 9. **Report** to the user: what each worker produced, the review findings and what was done about them, and anything left open, such as worktrees or branches.
 
@@ -211,7 +228,7 @@ Agents ask before they trust a new folder, run a hook, or take an action their p
 
 ## Review round
 
-After any job that changed code, start a reviewer that runs a different agent from the one that wrote the code. A review by the same agent catches less.
+After any job that changed code, start a reviewer that runs a different agent from the one that wrote the code. A review by the same agent catches less. The agent takes the reviewer's agent, model and effort from the saved `review` fields and picks the rest; without `review.agent`, it picks an agent other than the author. When `review.agent` names the author's agent, it asks the user which agent reviews.
 
 - Point it at the diff (`git diff <base>...<branch>` in the worktree, or the changed files) and the spec or brief the author worked from.
 - Ask for findings only: each with file, line, what's wrong, and a concrete fix, ranked by severity. Ask it to say plainly when it finds nothing.

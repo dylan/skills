@@ -12,10 +12,11 @@
 - In rows placement, `show` puts a worker's terminal in a split below the orchestrator's pane, and `hide` takes it out again
 - `placement` runs workers in minimized floating panes over the orchestrator's window (`floating`, the default), in background tabs (`windows`) or hidden with status rows (`rows`); a floating pane or tab shows the agent's own status, `show` restores the pane or switches to the tab, `hide` minimizes the pane, and nested workers inherit the placement
 - `window_close: manual` makes `close` stop tracking a windows or floating worker and leave its tab or pane open for the user; `auto`, the default, closes it
-- Saying "rex workers init" walks the user through every key and writes the project or user file from `config.template.yaml`
+- Saying "rex workers init" asks about placement, closing, worktrees, trust, the timeout and context, and writes the project or user file from `config.template.yaml`
 - Optional git worktree per worker for parallel writers
 - Any worker can start its own workers one level down, which inherit its placement, and roll up to its parent; closing a worker closes what it left open
-- The agent reads saved preferences from `~/.config/rex-workers/config.yaml` and the project's `.rex-workers.yaml`: worker and reviewer command lines, worktree use, session-only trust for new worktrees, the `wait` timeout and free-text context. It offers to save an answer the user gives, and saves only with their yes
+- The agent reads saved preferences from `~/.config/rex-workers/config.yaml` and the project's `.rex-workers.yaml`: the agent, model and effort for workers and reviewers, worktree use, session-only trust for new worktrees, the `wait` timeout and free-text context. It offers to save an answer the user gives, or the agent, model or effort the user names, and saves only with their yes
+- The agent builds each worker's command line from the saved agent, model and effort, maps them to that agent's flags, and picks any missing field to fit the job
 - The skill covers worker names, briefs, command lines for several agents, prompts and a review round by a different agent
 
 ## Marketplace — 2026-11-09
