@@ -10,7 +10,7 @@ The agent acts as the orchestrator. It splits the work into jobs, writes a brief
 
 A worker is an ordinary interactive agent session, such as `claude` or `codex`, started with the brief as its first prompt. The agent reports its own state with Rex's Program Status Protocol (OSC 7501): working, done, blocked on a question or a permission, idle, or failed. Rex shows those reports on the worker's pane or tab. `rex-worker.lua` follows them through Rex events and returns from `wait` when a worker needs the orchestrator. The orchestrator answers by typing into the worker's terminal with `reply`, and the worker carries on in the same session.
 
-This skill needs a Rex terminal (`REX_BLOCK` is set), the `rex` CLI, and each worker's agent on the PATH. It was tested with Rex 1.0.1 and Claude Code, Codex and Copilot workers. An agent that doesn't report Program Status still runs, but `wait` only sees it when its program exits.
+This skill needs a Rex terminal (`REX_BLOCK` is set), the `rex` CLI, and each worker's agent on the PATH. It was tested with Rex 1.0.1 and Claude Code, Codex and Copilot workers. An agent that doesn't report Program Status still runs, but `wait` only sees it when its program exits, and `close` needs `force=true` while it runs, since it stays `starting`.
 
 ## The script
 
@@ -258,7 +258,7 @@ Start several workers on the same brief only on purpose: to compare agents or mo
 
 ## Worktrees
 
-The script creates worktrees and never removes them, because they hold the work. After the work is merged into the target branch or discarded, remove each one with `git worktree remove <path>` and delete its branch. If the user wants to review first, leave them and list the paths in the report.
+The script removes a worktree only when `start` fails after creating it. Otherwise it leaves worktrees in place, because they hold the work. After the work is merged into the target branch or discarded, remove each one with `git worktree remove <path>` and delete its branch. If the user wants to review first, leave them and list the paths in the report.
 
 ## Gotchas
 

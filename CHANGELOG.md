@@ -10,6 +10,7 @@
 - `wait` no longer undoes a `close` or `reply` made while it ran
 - An agent that goes idle, works again and goes idle once more no longer counts as idle too early
 - A worker with no terminal on record reports as failed instead of stopping the script
+- `wait` no longer reports a worker's last state again right after a `reply`, returns an error instead of hanging when it fails, and counts `done` without `out.md` after the agent exits as `failed`
 
 ## rex-workers v0.1.1 — 2026-12-11
 

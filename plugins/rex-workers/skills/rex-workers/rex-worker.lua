@@ -330,10 +330,15 @@ end
 -- How the orchestrator should treat a status, or nil while the worker works.
 --   finished:  done and out.md written, or exited 0 with out.md
 --   attention: blocked, idle, or done without out.md (a plain-text question)
---   failed:    error, exited otherwise, or terminal closed
+--   failed:    error, exited otherwise, done without out.md after the program
+--              exited, or terminal closed
 local function result_of(m, s)
   local out = exists(m.out)
-  if s.state == "done" then return out and "finished" or "attention" end
+  if s.state == "done" then
+    if out then return "finished" end
+    -- Nothing is left to reply to once the program has exited.
+    return s.exit_code ~= nil and "failed" or "attention"
+  end
   if s.state == "blocked" or s.state == "idle" then return "attention" end
   if s.state == "error" or s.state == "closed" then return "failed" end
   if s.state == "exited" then return (s.exit_code == 0 and out) and "finished" or "failed" end
@@ -557,31 +562,37 @@ function ops.wait()
   local function finish(timed_out)
     if finished then return end
     finished = true
-    local out, rank, worst = array(), { finished = 0, attention = 1, failed = 2 }, nil
-    for _, m in ipairs(targets) do
-      local s = settled[m.name]
-      if s then
-        -- Reload, so a close or reply since this wait started isn't lost.
-        local cur = read_meta(m.dir) or m
-        cur.reported = signature(s.status)
-        save_meta(cur)
-      else
-        s = { status = status(m) }
-        s.result = result_of(m, s.status)
-        if not seen[m.name] and s.result then s.result = nil end
+    -- Rex keeps the script alive after an error in a handler or timer, so an
+    -- error here must still print and exit, or wait would never return.
+    local ok, result, code = pcall(function()
+      local out, rank, worst = array(), { finished = 0, attention = 1, failed = 2 }, nil
+      for _, m in ipairs(targets) do
+        local s = settled[m.name]
+        if s then
+          -- Reload, so a close or reply since this wait started isn't lost.
+          local cur = read_meta(m.dir) or m
+          cur.reported = signature(s.status)
+          save_meta(cur)
+        else
+          s = { status = status(m) }
+          s.result = result_of(m, s.status)
+          if not seen[m.name] and s.result then s.result = nil end
+        end
+        local r = report(m, s.status, s.result)
+        if s.status.open then r.screen = screen(m, 40) end
+        out[#out + 1] = r
+        -- An unchanged worker counts toward the exit status only under all=true.
+        local counts = settled[m.name] or (want_all and seen[m.name])
+        if counts and (not worst or rank[s.result] > rank[worst]) then worst = s.result end
       end
-      local r = report(m, s.status, s.result)
-      if s.status.open then r.screen = screen(m, 40) end
-      out[#out + 1] = r
-      -- An unchanged worker counts toward the exit status only under all=true.
-      local counts = settled[m.name] or (want_all and seen[m.name])
-      if counts and (not worst or rank[s.result] > rank[worst]) then worst = s.result end
-    end
-    local code = 0
-    if worst == "failed" then code = 3
-    elseif worst == "attention" then code = 4
-    elseif worst == nil and timed_out then code = 5 end
-    emit({ run = RUN, timed_out = timed_out and worst == nil or nil, workers = out }, code)
+      local code = 0
+      if worst == "failed" then code = 3
+      elseif worst == "attention" then code = 4
+      elseif worst == nil and timed_out then code = 5 end
+      return { run = RUN, timed_out = timed_out and worst == nil or nil, workers = out }, code
+    end)
+    if not ok then emit({ run = RUN, error = tostring(result) }, 1) end
+    emit(result, code)
   end
 
   local function done_waiting()
@@ -600,6 +611,12 @@ function ops.wait()
     if s.state ~= "idle" and idle_timer[m.name] then
       idle_timer[m.name]:cancel()
       idle_timer[m.name] = nil
+    end
+    -- A worker the orchestrator replied to still works until its status
+    -- changes, even if the agent hasn't updated its record yet.
+    if m.replied == signature(s) then
+      seen[m.name] = nil
+      return
     end
     local res = result_of(m, s)
     seen[m.name] = (res and m.reported == signature(s)) or nil
@@ -664,6 +681,10 @@ function ops.reply()
   if text == "" then text = nil end
   local keys = list_arg(A.keys)
   if not text and #keys == 0 then fail("reply needs text=, text_file= or keys=") end
+  -- The status this reply answers, so wait doesn't report it again before
+  -- the agent updates its record.
+  m.replied = signature(status(m))
+  save_meta(m)
 
   local function write(data)
     local _, err = tcall(m, "write", { data = data })
