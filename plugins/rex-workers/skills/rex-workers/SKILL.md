@@ -86,7 +86,7 @@ It returns one entry per worker:
 | `result` | When |
 | --- | --- |
 | `finished` | `done` with `out.md` written, or the program exited 0 after writing it. |
-| `attention` | `blocked`, `idle` for more than 3 seconds, or `done` without `out.md`, which usually means the worker asked something in plain text and is waiting. |
+| `attention` | `blocked`, `idle` for more than 3 seconds, or `done` without `out.md` while the agent still runs, which usually means the worker asked something in plain text and is waiting. |
 | `failed` | `error`, the program exited without a result, or the terminal closed. |
 
 Its exit status is 0 when every settled worker finished (or there was nothing to wait on), 3 when any failed, 4 when any needs attention and none failed, 5 on a timeout with nothing settled, and 1 when the script itself fails. The default timeout is 540 seconds, which fits under a 10-minute shell-tool limit; on a timeout, run `wait` again.
