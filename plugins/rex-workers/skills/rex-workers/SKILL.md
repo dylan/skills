@@ -1,6 +1,6 @@
 ---
 name: rex-workers
-description: "Runs coding agents such as Claude Code, Codex and Copilot as interactive workers in Rex terminals from inside a Rex terminal, each in a minimized floating pane over the agent's window, in its own background tab, or hidden as a status row under the agent's pane. The agent writes a brief per job, starts each worker with its own command line, follows the status the workers report through Rex events, answers their questions and prompts by typing into their terminals, has a different agent review the work, and closes the workers when done. Use when the user asks to hand work to workers, fan out or parallelize jobs, get a second agent's review, run another agent in the background, or orchestrate agents in Rex, and when the user says \"rex workers init\", \"/rex-workers init\" or \"set up rex-workers\" to save their preferences."
+description: "Runs coding agents such as Claude Code, Codex and Copilot as interactive workers in Rex terminals from inside a Rex terminal, each in a minimized floating pane over the agent's window, in its own background tab, or hidden as a status row under the agent's pane. The agent writes a brief per job, starts each worker with its own command line, follows the status the workers report through Rex events, answers their questions and prompts by typing into their terminals, has a fresh agent review the work, and closes the workers when done. Use when the user asks to hand work to workers, fan out or parallelize jobs, get a second agent's review, run another agent in the background, or orchestrate agents in Rex, and when the user says \"rex workers init\", \"/rex-workers init\" or \"set up rex-workers\" to save their preferences."
 argument-hint: <the work to split across workers>
 ---
 
@@ -64,7 +64,7 @@ copilot --model auto --add-dir "$(dirname "$REX_WORKER_OUT")" -i "$(cat "$REX_WO
 
 The agent builds each worker's `cmd` when it starts the worker, from the saved `work` preference, or `review` for a reviewer. Each holds up to three optional fields: `agent`, `model` and `effort`. The agent turns `model` and `effort` into that agent's own flags from what it knows of the agent's CLI, such as `--model` and `--effort` for Claude Code, `-m` and `-c model_reasoning_effort=<level>` for Codex, and `--model` and `--reasoning-effort` for Copilot. Then it adds what every worker needs: `--add-dir` for the result directory, the permission mode the job calls for, and the brief as the first prompt.
 
-For every field the preference leaves out, the agent picks a value per job to fit the task: a stronger model and more effort for a hard design or a tricky bug, a faster one for a mechanical edit. For a reviewer, it picks an agent other than the one that wrote the code.
+For every field the preference leaves out, the agent picks a value per job to fit the task: a stronger model and more effort for a hard design or a tricky bug, a faster one for a mechanical edit. For a reviewer, it prefers a different agent from the author when one is installed.
 
 When a field names an agent that isn't on the PATH, or a model the agent rejects, the agent tells the user and picks another. An agent that fails to start on an unknown model shows `error` in `wait`; read `screen` to tell that case apart from a failure in the work.
 
@@ -171,7 +171,7 @@ context: |
 | `placement` | Passes it as `placement=` to every `start`: `floating` (the default), `windows` or `rows`. See [Where workers show up](#where-workers-show-up). |
 | `window_close` | Passes it as `window_close=` to every `start` under `placement: windows` or `floating`: `auto` (the default) or `manual`. Rows placement ignores it. |
 | `work` | Builds each worker's `cmd` from its `agent`, `model` and `effort`, and picks any field it leaves out to fit the job. See [Pick the agent, model and effort](#pick-the-agent-model-and-effort). |
-| `review` | Builds each reviewer's `cmd` the same way. If `review.agent` names the agent that wrote the code, the agent asks the user which agent reviews. Without `review.agent`, it picks an agent other than the author. |
+| `review` | Builds each reviewer's `cmd` the same way. |
 | `worktrees` | `always` gives every worker that edits files `worktree=true`. `parallel-writers` follows step 3 of [Run the work](#run-the-work). `never` starts every worker in the checkout, so the agent gives parallel writers disjoint files or runs them in order. |
 | `trust` | `ask` leaves every trust prompt to the user. `session` lets the agent answer a folder trust prompt in a new worktree with the agent's session-only option. See [Prompts](#prompts). |
 | `timeout` | Passes it as `timeout=` to every `wait`. |
@@ -228,7 +228,7 @@ Agents ask before they trust a new folder, run a hook, or take an action their p
 
 ## Review round
 
-After any job that changed code, start a reviewer that runs a different agent from the one that wrote the code. A review by the same agent catches less. The agent takes the reviewer's agent, model and effort from the saved `review` fields and picks the rest; without `review.agent`, it picks an agent other than the author. When `review.agent` names the author's agent, it asks the user which agent reviews.
+After any job that changed code, start a reviewer: a new worker with a fresh session, never the author. The saved `review` fields set its agent, model and effort. Without them, prefer a different agent when one is installed, since it catches different things; a fresh session of the same agent also works.
 
 - Point it at the diff (`git diff <base>...<branch>` in the worktree, or the changed files) and the spec or brief the author worked from.
 - Ask for findings only: each with file, line, what's wrong, and a concrete fix, ranked by severity. Ask it to say plainly when it finds nothing.

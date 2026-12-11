@@ -19,8 +19,7 @@
 #   effort: medium
 # Agent, model and effort for the review round, with the same optional fields as work.
 # review:
-#   # Agent CLI to run. Without one, the agent picks one other than the code's author;
-#   # when it names the author's agent, the agent asks you.
+#   # Agent CLI to run. Without one, the agent prefers one other than the code's author.
 #   agent: codex
 #   # Reasoning effort, in the agent's own levels.
 #   effort: high

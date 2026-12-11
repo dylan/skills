@@ -1,5 +1,9 @@
 # Changelog
 
+## rex-workers v0.1.1 — 2026-12-11
+
+- The review round uses a fresh worker, preferring a different agent when one is installed, so a setup with one agent can still review
+
 ## rex-workers v0.1.0 — 2026-12-11
 
 - **New plugin:** runs coding agents such as Claude Code, Codex and Copilot as interactive workers in Rex terminals
