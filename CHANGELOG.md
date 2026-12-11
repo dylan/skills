@@ -1,5 +1,17 @@
 # Changelog
 
+## rex-workers v0.1.2 — 2026-12-11
+
+- Removed the `rows` placement; workers run in floating panes (the default) or background tabs, and `start` refuses any other placement
+- `start` refuses to run without a brief, and a failed `start` closes what it opened and removes the worktree and branch it created
+- `reply` with keys alone keeps `out.md`; only typed text starts a new turn
+- `reply` sends text with several lines as one paste, so the agent gets one message
+- `wait all=true` no longer waits out its timeout on a worker an earlier `wait` already reported
+- `wait` no longer undoes a `close` or `reply` made while it ran
+- An agent that goes idle, works again and goes idle once more no longer counts as idle too early
+- A worker with no terminal on record reports as failed instead of stopping the script
+- `wait` no longer reports a worker's last state again right after a `reply`, returns an error instead of hanging when it fails, and counts `done` without `out.md` after the agent exits as `failed`
+
 ## rex-workers v0.1.1 — 2026-12-11
 
 - The review round uses a fresh worker, preferring a different agent when one is installed, so a setup with one agent can still review
