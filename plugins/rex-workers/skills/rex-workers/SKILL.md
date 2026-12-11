@@ -268,4 +268,3 @@ The script creates worktrees and never removes them, because they hold the work.
 - **Records outlive the agent.** `done` and `error` stay on the worker's terminal after its program exits, so an agent that failed to start, such as on an unknown model, shows `error` until the worker is closed.
 - **Closing a worker's terminal by other means**, such as `rex block close`, counts as `failed` with `state=closed`. Its row shows an error until `close` removes it.
 - **Text with a trailing newline** is sent without it; `reply` presses Enter itself.
-- **Codex's sandbox blocks Rex.** A Codex orchestrator can't reach the Rex server from inside its sandbox. Approve running `rex` outside the sandbox when Codex asks.

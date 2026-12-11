@@ -3,7 +3,6 @@
 ## rex-workers v0.1.1 — 2026-12-11
 
 - The review round uses a fresh worker, preferring a different agent when one is installed, so a setup with one agent can still review
-- Gotchas note that a Codex orchestrator needs approval to run `rex` outside its sandbox
 
 ## rex-workers v0.1.0 — 2026-12-11
 
