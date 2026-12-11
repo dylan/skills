@@ -116,28 +116,68 @@ A worker knows only its brief and the files it reads. Write each brief to a file
 
 Keep briefs self-contained. Don't write "as discussed" or refer to this conversation.
 
+## Saved preferences
+
+Two YAML files hold the choices the user doesn't want to make on every run:
+
+- `~/.config/rex-workers/config.yaml` holds the user's defaults.
+- `.rex-workers.yaml` at the repository root holds the project's choices. A team can commit it.
+
+The agent reads both before it plans the work. A key in the project file wins over the same key in the user file, and what the user says in the conversation wins over both. Every key is optional; without one, the agent does what the rest of this skill describes. The script never reads these files, so the agent passes each value on itself, such as the saved timeout as `timeout=` to `wait`.
+
+```yaml
+# Command line the agent starts workers with.
+work: claude --model sonnet
+# Command line, or agent, for the review round.
+review: codex
+# When a worker gets its own git worktree: always | parallel-writers | never
+worktrees: parallel-writers
+# How to answer a folder trust prompt in a new worktree: ask | session
+trust: ask
+# Default timeout= for wait, in seconds.
+timeout: 540
+# Anything else, in plain text.
+context: |
+  Use Codex to review anything in Rust.
+```
+
+| Key | What the agent does with it |
+| --- | --- |
+| `work` | Builds each worker's `cmd` from it, adding what the job needs, such as `--add-dir` for the result directory and the brief as the first prompt. See [Start a worker](#start-a-worker). |
+| `review` | Starts the review round with it. If it names the agent that wrote the code, the agent asks the user which agent reviews. |
+| `worktrees` | `always` gives every worker that edits files `worktree=true`. `parallel-writers` follows step 3 of [Run the work](#run-the-work). `never` starts every worker in the checkout, so the agent gives parallel writers disjoint files or runs them in order. |
+| `trust` | `ask` leaves every trust prompt to the user. `session` lets the agent answer a folder trust prompt in a new worktree with the agent's session-only option. See [Prompts](#prompts). |
+| `timeout` | Passes it as `timeout=` to every `wait`. |
+| `context` | Follows it while planning, as standing instructions from the user. |
+
+When a file has a key this table doesn't list, or a value outside the ones listed, the agent tells the user and ignores that value. When a file doesn't parse, the agent tells the user and ignores the file.
+
+When the agent has to ask the user one of these choices, it offers to save the answer: to `.rex-workers.yaml` when the choice is about this project, otherwise to the user file. It saves only after the user says yes, and creates the file if needed. It changes only that one key and keeps every comment and other key.
+
 ## Run the work
 
-1. **Split the work.** Run independent jobs in parallel. Run dependent jobs in order, one fresh worker per step, such as one per task group of a spec; the files carry context between them.
-2. **Isolate parallel writers.** Give each parallel worker that edits files `worktree=true`, unless the briefs give them disjoint files. Read-only workers can share a checkout.
-3. **Start** every worker, then tell the user in one line which workers started and what each is doing.
-4. **Wait** with `op=wait`. Don't sleep, and don't capture the screen in a loop.
-5. **Handle each result:**
+1. **Read the saved preferences.** See [Saved preferences](#saved-preferences).
+2. **Split the work.** Run independent jobs in parallel. Run dependent jobs in order, one fresh worker per step, such as one per task group of a spec; the files carry context between them.
+3. **Isolate parallel writers.** Give each parallel worker that edits files `worktree=true`, unless the briefs give them disjoint files. Read-only workers can share a checkout. A saved `worktrees` value replaces this rule.
+4. **Start** every worker, with the saved `work` command line when there is one, then tell the user in one line which workers started and what each is doing.
+5. **Wait** with `op=wait`, passing the saved `timeout` as `timeout=` when there is one. Don't sleep, and don't capture the screen in a loop.
+6. **Handle each result:**
    - `finished`: read `out.md`.
    - `attention` with `kind=question`, or `done` without `out.md`: read `msg` and `screen` for the question. Answer it from the brief, the code or the conversation if you can. If the decision belongs to the user, ask them. Then `reply`, and wait again.
    - `attention` with `kind=permission`, or `idle`: the agent shows a prompt, such as a folder trust prompt or approval for a command. See [Prompts](#prompts).
    - `failed`: read `screen`, and the whole terminal with `rex capture -b <name> --trim`. Fix the brief and start a new worker, or report the failure.
    - `working` after a timeout: run `wait` again. If a worker looks stuck, read its screen before closing it with `force=true`.
-6. **Review** the work. See [Review round](#review-round).
-7. **Close** with `op=close`. A worker that has finished stays open at its prompt until it is closed, because it's an interactive session. `close` skips workers that are still working unless you pass `force=true`. Every worker the orchestrator started must be closed before it reports success.
-8. **Report** to the user: what each worker produced, the review findings and what was done about them, and anything left open, such as worktrees or branches.
+7. **Review** the work, with the saved `review` agent when there is one. See [Review round](#review-round).
+8. **Close** with `op=close`. A worker that has finished stays open at its prompt until it is closed, because it's an interactive session. `close` skips workers that are still working unless you pass `force=true`. Every worker the orchestrator started must be closed before it reports success.
+9. **Report** to the user: what each worker produced, the review findings and what was done about them, and anything left open, such as worktrees or branches.
 
 ## Prompts
 
 Agents ask before they trust a new folder, run a hook, or take an action their permissions don't cover. The script never answers a prompt on its own.
 
 - **Read the prompt** from `screen`. Codex reports its startup prompts as records with ids such as `startup/trust` and `startup/hooks`, which show up in `msg`.
-- **Ask the user** about anything that grants trust or permission, unless they already decided. Then `reply` with the keys for their choice.
+- **Ask the user** about anything that grants trust or permission, unless they already decided in the conversation. Then `reply` with the keys for their choice.
+- **Answer a trust prompt without asking only under `trust: session`.** When the saved preferences set it, the agent answers a folder trust prompt in a new worktree itself, with the option that trusts the folder for this session only. It never picks an option that remembers the folder. When the prompt offers no session-only option, the agent asks the user.
 - **Prefer the narrowest option**, such as "Yes" for this session over "Yes, and remember this folder", unless the user chose otherwise.
 - **Expect a trust prompt in every new worktree**, since it's a folder the agent hasn't seen. Some agents report it as `blocked` with `kind=permission`; Copilot reports it as `idle`.
 

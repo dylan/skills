@@ -104,4 +104,16 @@ The skill needs a Rex terminal and the `rex` CLI, plus each worker's agent on th
 
 The `rex-workers` skill drives `rex-worker.lua`, a script it runs with `rex do`. Each worker is an ordinary interactive agent session, started from a command line the orchestrator writes, in a hidden terminal. The agents report their own state through Rex's Program Status Protocol (OSC 7501): working, done, waiting on a question or a permission, or failed. The script follows those reports through Rex events, without polling, and shows each worker as a status row under the orchestrator's pane in Rex's tab popover. When a worker asks something or shows a prompt, `wait` returns with the question and the end of its screen; the orchestrator answers it or asks you, then types the answer into the worker's terminal, and the worker carries on in the same session. The script never answers a trust or permission prompt on its own. The agent can show a worker's terminal in a split when you want to watch it, and hide it again. Parallel workers that write code can each get their own git worktree. The skill also covers writing a brief a worker can follow and running a review round with an agent that didn't write the code.
 
+You can save your choices in YAML so the agent stops asking: your defaults in `~/.config/rex-workers/config.yaml`, and a project's choices in `.rex-workers.yaml` at its repository root, which a team can commit. The agent reads both before it plans, and the project file's keys win. Every key is optional. When the agent asks you one of these choices, it offers to save your answer, and saves only if you say yes. The script never reads these files.
+
+```yaml
+work: claude --model sonnet   # command line that starts workers
+review: codex                 # command line, or agent, for the review round
+worktrees: parallel-writers   # always | parallel-writers | never
+trust: ask                    # ask | session: session lets the agent answer a new worktree's trust prompt for this session only
+timeout: 540                  # default wait timeout, in seconds
+context: |
+  Use Codex to review anything in Rust.
+```
+
 Any worker can also start workers of its own, one level down, and hand back one rollup: results, changes, decisions, review findings and anything still open. The script caps the depth there, and closing a worker also closes whatever it started. Worker names are plain descriptions of the job; nothing depends on them.

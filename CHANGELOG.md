@@ -12,6 +12,7 @@
 - `show` puts a worker's terminal in a split below the orchestrator's pane, and `hide` takes it out again
 - Optional git worktree per worker for parallel writers
 - Any worker can start its own workers one level down, whose rows nest under its row, and roll up to its parent; closing a worker closes what it left open
+- The agent reads saved preferences from `~/.config/rex-workers/config.yaml` and the project's `.rex-workers.yaml`: worker and reviewer command lines, worktree use, session-only trust for new worktrees, the `wait` timeout and free-text context. It offers to save an answer the user gives, and saves only with their yes
 - The skill covers worker names, briefs, command lines for several agents, prompts and a review round by a different agent
 
 ## Marketplace — 2026-11-09
