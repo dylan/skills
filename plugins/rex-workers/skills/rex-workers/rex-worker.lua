@@ -1,7 +1,10 @@
--- rex-worker.lua: run coding agents as interactive workers in hidden Rex
--- terminals, each shown as a status row under the orchestrator's pane.
+-- rex-worker.lua: run coding agents as interactive workers in Rex terminals,
+-- hidden and shown as status rows under the orchestrator's pane
+-- (placement=rows), each in its own background tab (placement=windows), or each
+-- in a minimized floating pane over the orchestrator's window (placement=floating).
 --
 --   rex do rex-worker.lua op=start name=review-api cmd='codex "$(cat "$REX_WORKER_BRIEF")"' brief_file=brief.md
+--   rex do rex-worker.lua op=start name=review-api placement=windows window_close=manual cmd=... brief_file=brief.md
 --   rex do rex-worker.lua op=wait
 --   rex do rex-worker.lua op=reply name=review-api text="Use option B."
 --   rex do rex-worker.lua op=reply name=review-api keys=down,enter
@@ -12,8 +15,10 @@
 --
 -- Workers report their own state with Program Status (OSC 7501) records on
 -- their terminals. The script knows nothing about any agent: it follows those
--- records through Rex events, mirrors them as rows on the orchestrator's pane,
--- and types into the worker's terminal when the orchestrator replies.
+-- records through Rex events, mirrors them as rows on the orchestrator's pane
+-- in rows placement, and types into the worker's terminal when the
+-- orchestrator replies. In windows and floating placement the worker's tab or
+-- pane shows its own record, so the script mirrors nothing.
 --
 -- Every op prints one JSON object. Arguments can also come from --args @file.json.
 -- See SKILL.md next to this file for the full interface.
@@ -176,6 +181,11 @@ local DEPTH = tonumber(env("REX_WORKERS_DEPTH")) or 0
 local PANE = env("REX_WORKERS_PANE") or rex.block_id or env("REX_BLOCK")
 local PANE_TTY = env("REX_WORKERS_TTY")
 local PARENT_ID = env("REX_WORKERS_ID")
+-- Where workers run, and whether close closes a worker's tab or floating
+-- pane; nested workers
+-- inherit both from their parent unless told otherwise.
+local PLACEMENT = env("REX_WORKERS_PLACEMENT") or "floating"
+local WINDOW_CLOSE = env("REX_WORKERS_WINDOW_CLOSE") or "auto"
 local MAX_DEPTH = 2
 local SCRIPT = abspath((debug.getinfo(1, "S").source:gsub("^@", "")))
 
@@ -365,6 +375,23 @@ local function rex_bin()
   return "rex"
 end
 
+-- The window that holds a block, and the floating layer it's in, or nil when
+-- the block isn't placed in this session.
+local function locate(block_id)
+  if not block_id then return nil end
+  local v = rex.call("session.view", { session_id = SID })
+  for _, w in ipairs((v and v.windows) or {}) do
+    for _, l in ipairs(w.layers or {}) do
+      for _, b in ipairs(l.blocks or {}) do
+        if b.block_id == block_id then return w.window_id, l end
+      end
+    end
+  end
+  return nil
+end
+
+local function window_of(block_id) return (locate(block_id)) end
+
 -- Hidden terminals start at 80x24; give agents' full-screen interfaces room.
 local SIZE = { columns = 160, rows = 50 }
 
@@ -382,16 +409,26 @@ local function close_nested(m, closed)
   RUN = saved
 end
 
+-- A windows or floating worker under window_close=manual keeps its tab or
+-- pane: the script stops tracking it, and the user reads it and closes it by hand.
+local function keeps_tab(m) return m.window_close == "manual" and m.placement ~= "rows" end
+
 close_worker = function(m, closed, parent)
   close_nested(m, closed)
   local s = status(m)
   if m.watch_block_id then rex.call("block.close", { session_id = SID, block_id = m.watch_block_id }) end
-  if m.block_id then rex.call("block.close", { session_id = SID, block_id = m.block_id }) end
+  local left_open = keeps_tab(m) and s.open or nil
+  -- Closing the only block of a tab or floating layer closes it too, and
+  -- closing the block alone spares anything the user moved in beside it.
+  if not left_open and m.block_id then
+    rex.call("block.close", { session_id = SID, block_id = m.block_id })
+  end
   post(m, "clear")
   m.closed = true
   m.closed_at = now()
+  m.left_open = left_open
   save_meta(m)
-  closed[#closed + 1] = { name = m.name, state = s.state, parent = parent }
+  closed[#closed + 1] = { name = m.name, state = s.state, parent = parent, left_open = left_open }
 end
 
 function ops.start()
@@ -410,6 +447,14 @@ function ops.start()
   end
   local cwd = abspath(str(A.cwd) or PWD)
   if not is_dir(cwd) then fail("cwd is not a directory: " .. cwd) end
+  local placement = str(A.placement) or PLACEMENT
+  if placement ~= "rows" and placement ~= "windows" and placement ~= "floating" then
+    fail("placement must be rows, windows or floating: " .. placement)
+  end
+  local window_close = str(A.window_close) or WINDOW_CLOSE
+  if window_close ~= "auto" and window_close ~= "manual" then
+    fail("window_close must be auto or manual: " .. window_close)
+  end
 
   -- Refuse a name an open worker or another block in the session already uses.
   local old = load_meta(name)
@@ -418,7 +463,10 @@ function ops.start()
   end
   local blocks = rex.call("session.list_blocks", { session_id = SID })
   for _, b in ipairs((blocks and blocks.blocks) or {}) do
-    if b.label == name then fail("a block labeled " .. name .. " already exists in this session") end
+    if b.label == name then
+      fail("a block labeled " .. name .. " already exists in this session"
+        .. ((old and old.left_open) and "; it's the tab that close left open, so close that tab or pick another name" or ""))
+    end
   end
 
   -- Optional git worktree, a sibling of the repository's top level.
@@ -452,8 +500,11 @@ function ops.start()
     name = name, cmd = cmd, cwd = cwd, dir = dir, brief = brief, out = out,
     worktree = worktree, session_id = SID, turn = 1, depth = DEPTH + 1,
     record_id = PARENT_ID and (PARENT_ID .. "/" .. name) or name,
-    tty = pane_tty(), pane = PANE, started_at = now(),
+    pane = PANE, started_at = now(), placement = placement,
+    window_close = (placement ~= "rows") and window_close or nil,
   }
+  -- Only rows placement writes rows, so only it needs the pane's tty.
+  if placement == "rows" then m.tty = pane_tty() end
 
   -- The agent runs through the user's login shell, which sets PATH, and its
   -- command line is parsed by sh. Rex adds its own REX_* variables.
@@ -463,12 +514,55 @@ function ops.start()
     REX_WORKERS_DEPTH = tostring(DEPTH + 1), REX_WORKERS_SCRIPT = SCRIPT,
     REX_WORKERS_ID = m.record_id, REX_WORKERS_TTY = m.tty or false,
     REX_WORKERS_PANE = PANE or false,
+    REX_WORKERS_PLACEMENT = placement, REX_WORKERS_WINDOW_CLOSE = window_close,
   }
-  -- A detached block runs in no window until op=show places it.
-  local r, err = rex.call("session.new_block", block_args({
-    command = { "sh", "-c", cmd }, cwd = cwd, env = wenv, size = SIZE,
+  local options = {
+    command = { "sh", "-c", cmd }, cwd = cwd, env = wenv,
     exit = { on_completion = false },
-  }, name))
+  }
+  local layout = { block = { flavor = SHELL_FLAVOR, label = name, options = options } }
+  if placement == "windows" then
+    -- A background tab labeled with the name; focus stays where it is.
+    local w, err = rex.call("session.new_window", {
+      session_id = SID, focus = false, window_label = name, layout = layout,
+    })
+    if w == nil or not w.window_id then fail("new_window: " .. tostring(err)) end
+    m.block_id = w.block_ids and w.block_ids[1]
+    m.window_id = w.window_id
+  elseif placement == "floating" then
+    -- A floating pane over the orchestrator's window, minimized at once to a
+    -- chip; focus stays where it is.
+    m.window_id = window_of(PANE)
+    local l, err = rex.call("session.new_layer", {
+      session_id = SID, window_id = m.window_id, focus = false,
+      bounds = { 0.1, 0.1, 0.8, 0.8 }, layout = layout,
+    })
+    if l == nil or not l.layer_id then fail("new_layer: " .. tostring(err)) end
+    m.block_id = l.block_ids and l.block_ids[1]
+    m.layer_id = l.layer_id
+    save_meta(m)
+    local _, merr = rex.call("session.set_layer_state", {
+      session_id = SID, layer_id = m.layer_id, state = "minimized",
+    })
+    if merr then
+      rex.call("block.close", { session_id = SID, block_id = m.block_id })
+      fail("set_layer_state: " .. tostring(merr))
+    end
+  end
+  if placement ~= "rows" then
+    save_meta(m)
+    -- The tab or pane shows the agent's own status, and wait follows events
+    -- itself, so there is no row to mirror and no watcher.
+    return emit({
+      name = name, block_id = m.block_id, window_id = m.window_id, layer_id = m.layer_id,
+      placement = placement, window_close = window_close, record_id = m.record_id, cwd = cwd,
+      brief = brief, out = m.out, dir = dir, run = RUN, worktree = worktree,
+    })
+  end
+
+  -- A detached block runs in no window until op=show places it.
+  options.size = SIZE
+  local r, err = rex.call("session.new_block", block_args(options, name))
   if r == nil or not r.block_id then fail("new_block: " .. tostring(err)) end
   m.block_id = r.block_id
   save_meta(m)
@@ -489,7 +583,7 @@ function ops.start()
   save_meta(m)
 
   emit({
-    name = name, block_id = m.block_id, watch_block_id = m.watch_block_id,
+    name = name, block_id = m.block_id, watch_block_id = m.watch_block_id, placement = placement,
     record_id = m.record_id, tty = m.tty, cwd = cwd, brief = brief, out = m.out,
     dir = dir, run = RUN, worktree = worktree,
   })
@@ -738,6 +832,16 @@ end
 
 function ops.show()
   local m = worker_arg("show")
+  if m.placement == "windows" then
+    local _, err = rex.call("session.focus_window", { session_id = SID, window_id = m.window_id })
+    if err then fail("focus_window: " .. tostring(err)) end
+    return emit({ name = m.name, block_id = m.block_id, window_id = m.window_id, shown = true })
+  end
+  if m.placement == "floating" then
+    local _, err = rex.call("session.set_layer_state", { session_id = SID, layer_id = m.layer_id, state = "normal" })
+    if err then fail("set_layer_state: " .. tostring(err)) end
+    return emit({ name = m.name, block_id = m.block_id, layer_id = m.layer_id, shown = true })
+  end
   local anchor = str(A.anchor) or m.pane or PANE
   if not anchor then fail("show needs anchor= outside a Rex terminal") end
   if not anchor:match("^block:") then
@@ -757,9 +861,26 @@ end
 
 function ops.hide()
   local m = worker_arg("hide")
+  if m.placement == "windows" then
+    fail("worker " .. m.name .. " runs in its own tab (placement=windows), so there is nothing to hide; switch tabs instead")
+  end
+  if m.placement == "floating" then
+    local _, err = rex.call("session.set_layer_state", { session_id = SID, layer_id = m.layer_id, state = "minimized" })
+    if err then fail("set_layer_state: " .. tostring(err)) end
+    return emit({ name = m.name, block_id = m.block_id, layer_id = m.layer_id, shown = false })
+  end
   local _, err = rex.call("session.detach_block", { session_id = SID, block_id = m.block_id })
   if err then fail("detach_block: " .. tostring(err)) end
   emit({ name = m.name, block_id = m.block_id, shown = false })
+end
+
+-- Whether the user can see the worker's terminal: placed in a window, and for
+-- a floating pane, not minimized.
+local function shown_of(m, s, placement)
+  if not s.open or placement[m.block_id] ~= "placed" then return false end
+  if m.placement ~= "floating" then return true end
+  local _, layer = locate(m.block_id)
+  return layer ~= nil and layer.state ~= "minimized"
 end
 
 function ops.list()
@@ -774,7 +895,8 @@ function ops.list()
       out[#out + 1] = {
         name = m.name, state = s.state, kind = s.kind, msg = s.msg, app = s.app,
         exit_code = s.exit_code, result = result_of(m, s) or "working",
-        open = s.open, shown = (s.open and placement[m.block_id] == "placed") or false,
+        placement = m.placement or "rows", window_id = m.window_id, layer_id = m.layer_id,
+        left_open = m.left_open, open = s.open, shown = shown_of(m, s, placement),
         watching = (m.watch_block_id and placement[m.watch_block_id] ~= nil) or false,
         block_id = m.block_id, record_id = m.record_id, cmd = m.cmd, cwd = m.cwd,
         out = m.out, out_exists = exists(m.out), turn = m.turn, worktree = m.worktree,

@@ -2,16 +2,19 @@
 
 ## rex-workers v0.1.0 — 2026-12-10
 
-- **New plugin:** runs coding agents such as Claude Code, Codex and Copilot as interactive workers in hidden Rex terminals
+- **New plugin:** runs coding agents such as Claude Code, Codex and Copilot as interactive workers in Rex terminals
 - `rex-worker.lua` starts, waits on, replies to, shows, hides and closes workers with `rex do`, and prints JSON
 - Workers start from a command line the orchestrator writes, with the brief and result paths in `REX_WORKER_BRIEF` and `REX_WORKER_OUT`; the script holds no per-agent flags
-- Each worker appears as a status row under the orchestrator's pane in Rex's tab popover, mirrored from the status the agent reports with OSC 7501 and kept current by a watcher that follows Rex events
+- In rows placement, each worker appears as a status row under the orchestrator's pane in Rex's tab popover, mirrored from the status the agent reports with OSC 7501 and kept current by a watcher that follows Rex events
 - `wait` follows the same events and returns when a worker finishes, asks a question, shows a prompt or fails, with the end of its screen
 - `reply` types an answer, or keys for a picker, into the worker's terminal, and the worker continues in the same session
 - The script never answers trust or permission prompts; the orchestrator asks the user
-- `show` puts a worker's terminal in a split below the orchestrator's pane, and `hide` takes it out again
+- In rows placement, `show` puts a worker's terminal in a split below the orchestrator's pane, and `hide` takes it out again
+- `placement` runs workers in minimized floating panes over the orchestrator's window (`floating`, the default), in background tabs (`windows`) or hidden with status rows (`rows`); a floating pane or tab shows the agent's own status, `show` restores the pane or switches to the tab, `hide` minimizes the pane, and nested workers inherit the placement
+- `window_close: manual` makes `close` stop tracking a windows or floating worker and leave its tab or pane open for the user; `auto`, the default, closes it
+- Saying "rex workers init" walks the user through every key and writes the project or user file from `config.template.yaml`
 - Optional git worktree per worker for parallel writers
-- Any worker can start its own workers one level down, whose rows nest under its row, and roll up to its parent; closing a worker closes what it left open
+- Any worker can start its own workers one level down, which inherit its placement, and roll up to its parent; closing a worker closes what it left open
 - The agent reads saved preferences from `~/.config/rex-workers/config.yaml` and the project's `.rex-workers.yaml`: worker and reviewer command lines, worktree use, session-only trust for new worktrees, the `wait` timeout and free-text context. It offers to save an answer the user gives, and saves only with their yes
 - The skill covers worker names, briefs, command lines for several agents, prompts and a review round by a different agent
 

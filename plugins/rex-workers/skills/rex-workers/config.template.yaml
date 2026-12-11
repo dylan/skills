@@ -1,0 +1,23 @@
+# rex-workers saved preferences.
+# User file: ~/.config/rex-workers/config.yaml. Project file: .rex-workers.yaml at the
+# repository root; its keys win over the user file's.
+# Every key is optional. A commented-out key keeps its default and leaves the other
+# file's value in force, so uncomment only the keys you want to set here.
+
+# Where workers run: floating (a minimized floating pane each) | windows (a background tab each) | rows (hidden, a row each under the agent's pane)
+# placement: floating
+# With windows or floating placement, whether close closes the worker's tab or pane: auto | manual (leaves it open to read and close by hand)
+# window_close: auto
+# Command line the agent starts workers with; the agent adds --add-dir and the brief. No default.
+# work: claude --model sonnet
+# Command line, or agent, for the review round; use an agent other than the one in work. No default.
+# review: codex
+# When a worker gets its own git worktree: always | parallel-writers | never
+# worktrees: parallel-writers
+# How to answer a folder trust prompt in a new worktree: ask | session (trust it for this session only)
+# trust: ask
+# Default timeout= for wait, in seconds.
+# timeout: 540
+# Standing instructions for planning, in plain text. No default.
+# context: |
+#   Use Codex to review anything in Rust.
