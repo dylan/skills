@@ -21,6 +21,12 @@ A public marketplace of Claude Code plugins, named `dylan`. Users install a plug
 - **Use LF line endings.** `.gitattributes` enforces them; a CRLF file shows up as a whole-file diff.
 - **Never commit secrets or private data.** The repository is public: no API keys, tokens, `.env` files, personal information or internal URLs.
 
+## Local development
+
+- Run `make status` to see skill names and link state. Use skill names from the marketplace, such as `deepen` and `prove`, even when they share a plugin.
+- Run `make validate rex-workers` for a focused check or `make validate` for all skills, link tests and marketplace validation.
+- `make link rex-workers` and `make unlink rex-workers` change the user's shared installation. Pass multiple names to change a subset. Omitting names affects every skill. See [Develop skills locally](README.md#develop-skills-locally) for backup and restore behavior.
+
 ## Gotchas
 
 - **Edit `marketplace.json` by hand or with targeted inserts.** Rewriting it through `json.dumps` reflows every `keywords` array onto separate lines and turns a one-entry change into a 70-line diff.
