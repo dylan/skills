@@ -10,19 +10,28 @@ The agent acts as the orchestrator. It splits the work into jobs, writes a brief
 
 A worker is an ordinary interactive agent session, such as `claude` or `codex`, started with the brief as its first prompt. The agent reports its own state with Rex's Program Status Protocol (OSC 7501): working, done, blocked on a question or a permission, idle, or failed. Rex shows those reports on the worker's pane or tab. `rex-worker.lua` follows them through Rex events and returns from `wait` when a worker needs the orchestrator. The orchestrator answers by typing into the worker's terminal with `reply`, and the worker carries on in the same session.
 
-This skill needs a Rex terminal (`REX_BLOCK` is set), the `rex` CLI, and each worker's agent on the PATH. It was tested with Rex 1.0.1 and Claude Code, Codex and Copilot workers. An agent that doesn't report Program Status still runs, but `wait` only sees it when its program exits, and `close` needs `force=true` while it runs, since it stays `starting`.
+This skill needs a reachable Rex server, the `rex` CLI and each worker's agent on the PATH. It was tested with Rex 1.0.1 and Claude Code, Codex and Copilot workers. An agent that doesn't report Program Status still runs, but `wait` only sees it when its program exits, and `close` needs `force=true` while it runs, since it stays `starting`.
+
+## Check Rex before running workers
+
+Do this once per run, before writing briefs or creating worktrees. Skip it for configuration-only requests such as `init`.
+
+1. Load the installed `rex` skill and follow its guidance on session context. If the skill isn't installed, read `rex skill show`. If the CLI is missing, report that and stop.
+2. From the shell that will run workers, run `rex --autostart=false --timeout 3s ls --json`. This checks access without starting a server. If it fails, stop and report the error. A socket permission denial means this shell lacks access. Report the denial without restarting Rex or seeking broader permissions.
+3. Honor an explicit target. For nested workers, start with `REX_WORKERS_SESSION` and `REX_WORKERS_PANE`. When Rex identifies your pane reliably, you can also look up its session with `rex --autostart=false session inspect "$bid" --json`. If Rex warns about a shared process or the pane is uncertain, neither `REX_BLOCK` nor `rex whoami` establishes which pane is yours. Use the session list and `rex --autostart=false session inspect "$sid" --json` to match the user's request to a window and pane. Use focus only if the user asked for the focused pane. If the intended target is still unclear, ask which to use.
+4. Verify that the full block ID (`bid`) belongs to the intended session (`sid`) in the inspection result. Pass both IDs to every `rex do` call as below. If either disappears, resolve the target again before continuing. For nested runs, preserve the parent worker's inherited session, pane and run directory (see [Workers that run their own workers](#workers-that-run-their-own-workers)).
 
 ## The script
 
-`rex-worker.lua` sits next to this file. In Claude Code its path is `${CLAUDE_SKILL_DIR}/rex-worker.lua`; in other agents, use the directory this `SKILL.md` was loaded from. Run it with `rex do`:
+`rex-worker.lua` sits next to this file. In Claude Code its path is `${CLAUDE_SKILL_DIR}/rex-worker.lua`; in other agents, use the directory this `SKILL.md` was loaded from. The example assumes `sid` and `bid` hold the verified full IDs. In a fresh shell, supply those values again.
 
 ```sh
 W="${CLAUDE_SKILL_DIR}/rex-worker.lua"
-rex do "$W" op=start name=review-api cwd=. brief_file=briefs/review-api.md \
+rex do -s "$sid" -b "$bid" "$W" op=start name=review-api cwd=. brief_file=briefs/review-api.md \
   cmd='codex --add-dir "$(dirname "$REX_WORKER_OUT")" "$(cat "$REX_WORKER_BRIEF")"'
-rex do "$W" op=wait 2>/dev/null
-rex do "$W" op=reply name=review-api text="Use option B."
-rex do "$W" op=close
+rex do -s "$sid" -b "$bid" "$W" op=wait
+rex do -s "$sid" -b "$bid" "$W" op=reply name=review-api text="Use option B."
+rex do -s "$sid" -b "$bid" "$W" op=close
 ```
 
 Every op prints one JSON object on stdout. `wait` also prints a `listening:` line on stderr, so parse stdout only. Pass arguments as `key=value`, or as JSON with `--args @args.json` when a value holds quotes that are hard to nest.
@@ -201,6 +210,8 @@ Init never starts a worker, and the agent doesn't commit the project file; the u
 
 ## Run the work
 
+[Check Rex before running workers](#check-rex-before-running-workers), including when resuming a run from a new shell.
+
 1. **Read the saved preferences.** See [Saved preferences](#saved-preferences).
 2. **Split the work.** Run independent jobs in parallel. Run dependent jobs in order, one fresh worker per step, such as one per task group of a spec; the files carry context between them.
 3. **Isolate parallel writers.** Give each parallel worker that edits files `worktree=true`, unless the briefs give them disjoint files. Read-only workers can share a checkout. A saved `worktrees` value replaces this rule.
@@ -240,7 +251,7 @@ Then merge the findings yourself: drop duplicates and anything the code disprove
 
 Any worker can start workers of its own, one level down. Use this when one part of the job is big enough to crowd your context, such as one spec's implement, review and fix loop while you coordinate several specs. For anything smaller, start the workers yourself; every extra level loses detail in the handoff.
 
-To hand off a part this way, write its brief as an orchestrator's brief, and tell the worker to load this skill and run the script as `rex do "$REX_WORKERS_SCRIPT" …`. The script gives every worker its session, its own run directory and that path, so the worker's calls need no `session=` or `run=`. It also passes down your pane, so the worker's own floating workers open over your window. They also inherit its placement.
+To hand off a part this way, write its brief as an orchestrator's brief, and tell the worker to load this skill and run the script with the same explicit targeting as above, using `REX_WORKERS_SCRIPT` as the script path. The script gives every worker its session, its own run directory and that path, so the worker's calls need no `session=` or `run=`. It also passes down your pane, so the worker's own floating workers open over your window. They also inherit its placement.
 
 - **Depth is capped.** Your workers can start workers; theirs can't, and the script refuses if they try.
 - **Questions travel up.** A worker that can't answer its own worker's question asks you. You answer it or ask the user, and it replies to the worker below.

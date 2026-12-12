@@ -1,7 +1,7 @@
 {
   "name": "rex-workers",
   "description": "Runs coding agents such as Claude Code, Codex and Copilot as interactive workers in Rex, in minimized floating panes or background tabs: start them from a brief, follow the status they report, answer their questions, review their work with a fresh agent, and close them when done.",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "author": {
     "name": "Dylan"
   },
