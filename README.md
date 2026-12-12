@@ -23,6 +23,17 @@ The `skills` CLI installs skills only. A plugin's agents stay in the Claude Code
 
 From this checkout, run `make link` with Python 3.9+ and Make. It reads the marketplace manifest and links each directory in `~/.agents/skills` to its source here. Agents that already use that directory or link to it see edits and branch changes. Restart a session if it cached the old instructions.
 
+Pass one or more skill names after any command. Omit names to operate on all skills. Unknown names stop the whole batch before any links change.
+
+```sh
+make link rex-workers
+make status deepen prove
+make validate rex-workers
+make unlink deepen prove
+```
+
+Use skill names from `make status`, such as `deepen` and `prove` for the `rigor` plugin. Targeted validation checks only the named skills. Run `make validate` without names for the full test suite and marketplace checks.
+
 - `make status` shows which skills are linked, installed separately or missing.
 - `make link` saves existing copies under `~/.agents/local-skill-backups` before linking. Run it again after adding a skill to the manifest.
 - `make unlink` restores the saved copies and removes links for skills that had no previous installation. It leaves edits in this checkout intact.
