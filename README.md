@@ -100,7 +100,9 @@ Runs coding agents such as Claude Code, Codex and Copilot as workers in terminal
 npx skills add dylan/skills --skill rex-workers    # any agent
 ```
 
-The skill needs a Rex terminal and the `rex` CLI, plus each worker's agent on the PATH. It was tested with Rex 1.0.1 on macOS, with Claude Code, Codex and Copilot as workers.
+The skill needs a reachable Rex server, the `rex` CLI and each worker's agent on the PATH. It was tested with Rex 1.0.1 on macOS, with Claude Code, Codex and Copilot as workers.
+
+When you ask to run workers, the agent loads the installed `rex` skill (or reads `rex skill show`) and checks server access from the shell it will use. A shared process can inherit another pane's ID. If the intended session or pane is unclear, the agent asks you to choose before starting workers. A sandbox that blocks the Rex socket stops the run before any workers or worktrees are created. This works the same way for plugin and standalone installs and adds no startup hooks.
 
 The `rex-workers` skill drives `rex-worker.lua`, a script it runs with `rex do`. Each worker is an ordinary interactive agent session, started in its own terminal from a command line the orchestrator builds from the agent, model and effort you saved, or that it picks to fit the job. The agents report their own state through Rex's Program Status Protocol (OSC 7501): working, done, waiting on a question or a permission, or failed. The script follows those reports through Rex events, without polling.
 

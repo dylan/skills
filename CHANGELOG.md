@@ -1,5 +1,10 @@
 # Changelog
 
+## rex-workers v0.1.3 — 2026-12-12
+
+- Before starting workers, the agent consults the installed Rex guide and checks server access from its own shell
+- In shared agent processes, the agent verifies the target session and pane and uses their full IDs throughout the run
+
 ## rex-workers v0.1.2 — 2026-12-11
 
 - Removed the `rows` placement; workers run in floating panes (the default) or background tabs, and `start` refuses any other placement
