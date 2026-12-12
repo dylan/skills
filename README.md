@@ -19,6 +19,17 @@ npx skills add dylan/skills --skill deepen
 
 The `skills` CLI installs skills only. A plugin's agents stay in the Claude Code version, and each section below says when a plugin depends on one.
 
+## Develop skills locally
+
+From this checkout, run `make link` with Python 3.9+ and Make. It reads the marketplace manifest and links each directory in `~/.agents/skills` to its source here. Agents that already use that directory or link to it see edits and branch changes. Restart a session if it cached the old instructions.
+
+- `make status` shows which skills are linked, installed separately or missing.
+- `make link` saves existing copies under `~/.agents/local-skill-backups` before linking. Run it again after adding a skill to the manifest.
+- `make unlink` restores the saved copies and removes links for skills that had no previous installation. It leaves edits in this checkout intact.
+- `make validate` runs the link tests and checks the marketplace and skill directories with the Claude Code CLI.
+
+Run `make unlink` before moving this checkout, switching to a branch that removes skills, or reinstalling with `npx skills`. The development commands leave the CLI lockfile and agent-specific configuration alone. If another tool replaces a managed link, check `make status` and preserve any edits before restoring the link.
+
 ## swift-api-design
 
 Enforces the [Swift API Design Guidelines](https://www.swift.org/documentation/api-design-guidelines/) whenever you write, review or design Swift code.
