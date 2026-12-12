@@ -18,6 +18,7 @@ class LocalSkillsTest(unittest.TestCase):
         self.script = root / "scripts/local_skills.py"
         self.script.parent.mkdir(parents=True)
         shutil.copy(Path(__file__).resolve().parents[1] / "scripts/local_skills.py", self.script)
+        shutil.copy(Path(__file__).resolve().parents[1] / "Makefile", root)
         self.manifest = root / ".claude-plugin/marketplace.json"
         self.manifest.parent.mkdir()
         self.plugin = {"source": "./plugins/sample", "skills": ["./skills/a", "./skills/b"]}
@@ -41,6 +42,43 @@ class LocalSkillsTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode == 0, success, result.stderr)
         return result.stdout
+
+    def make(self, *goals, success=True):
+        result = subprocess.run(
+            ["make", *goals], cwd=self.script.parents[1],
+            env=dict(os.environ, HOME=str(self.home), MAKEFLAGS="", MAKELEVEL="0"),
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+        return result.stdout
+
+    def test_selected_goals(self):
+        self.make("link", "a")
+        self.assertEqual(self.make("status", "a").strip(), "a: linked")
+        self.assertFalse((self.live / "b").exists())
+        self.make("link", "a", "b")
+        self.make("unlink", "a")
+        self.make("unlink", "a")
+        self.assertTrue((self.live / "b").is_symlink())
+        self.assertEqual((self.live / "a/local").read_text(), "preserve")
+        self.make("unlink", "a", "b")
+        self.assertFalse((self.live / "b").is_symlink())
+
+    def test_unknown_name_stops_batch(self):
+        self.make("link", "a", "typo", success=False)
+        self.assertFalse((self.live / "a").is_symlink())
+        self.make("link", "a")
+        self.make("unlink", "a", "typo", success=False)
+        self.assertTrue((self.live / "a").is_symlink())
+
+    def test_unselected_conflict_and_removed_skill(self):
+        (self.live / "b").symlink_to(self.home / "missing")
+        self.make("link", "a")
+        self.plugin["skills"].remove("./skills/a")
+        self.write_manifest()
+        self.assertIn("a: stale", self.make("status", "a"))
+        self.make("unlink", "a")
+        self.assertTrue((self.live / "b").is_symlink())
 
     def test_round_trip(self):
         self.assertIn("b: absent", self.invoke("status"))
