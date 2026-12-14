@@ -123,6 +123,22 @@ class WorkerWaitTest(unittest.TestCase):
         self.worker("close", "force=true")
         self.eventually(lambda: self.worker("list"), lambda r: "watchdog_block" not in r)
 
+    def test_watchdog_is_detached(self):
+        def windows():
+            session = json.loads(subprocess.check_output(
+                [*self.rex, "session", "inspect", self.sid, "--json"], env=self.env, timeout=5,
+            ))
+            return session["active_window_id"], [w["window_id"] for w in session["windows"]]
+
+        before = windows()
+        watcher = self.start("hidden", "sleep 60")["watchdog_block"]
+        blocks = json.loads(subprocess.check_output(
+            [*self.rex, "api", "call", "-s", self.sid, "session.list_blocks", "{}"],
+            env=self.env, timeout=5,
+        ))["blocks"]
+        self.assertEqual([b["placement"] for b in blocks if b["block_id"] == watcher], ["detached"])
+        self.assertEqual(windows(), before)
+
     def test_concurrent_starts_share_ready_block(self):
         with ThreadPoolExecutor(max_workers=3) as pool:
             results = list(pool.map(lambda name: self.start(name, "sleep 60"), ["one", "two", "three"]))
