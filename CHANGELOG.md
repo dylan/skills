@@ -1,5 +1,9 @@
 # Changelog
 
+## rex-workers v0.3.1 — 2026-12-14
+
+- The watchdog runs in a detached Rex terminal, keeping the tab bar clear while alerts and log capture continue to work
+
 ## rex-workers v0.3.0 — 2026-12-14
 
 - A background Lua watchdog now monitors new workers, even when the orchestrator stops waiting. It alerts on prompts, failures, missing waits and possible stalls, then exits after cleanup

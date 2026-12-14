@@ -424,7 +424,7 @@ local function launch(m, layout)
 end
 
 ---------------------------------------------------------------------------
--- One independent Rex tab per run. It observes workers but never consumes
+-- One detached Rex terminal per run. It observes workers but never consumes
 -- wait results, answers prompts, or writes worker metadata.
 
 local function watch_options()
@@ -470,21 +470,24 @@ end
 
 local function ensure_watch()
   if not watch_block() then
-    local watcher = { placement = "windows", name = "Rex watchdog" }
-    launch(watcher, { block = { flavor = SHELL_FLAVOR, label = watch_label(), options = {
-      command = { "sh", "-c", 'exec rex --autostart=false do -s "$1" -b "$REX_BLOCK" "$2" op=watch "run=$3"',
-                  "rex-watch", SID, SCRIPT, RUN },
-      cwd = HOME,
-    } } })
+    local block, err = rex.call("session.new_block", {
+      session_id = SID, flavor = SHELL_FLAVOR, label = watch_label(),
+      options = {
+        command = { "sh", "-c", 'exec rex --autostart=false do -s "$1" -b "$REX_BLOCK" "$2" op=watch "run=$3"',
+                    "rex-watch", SID, SCRIPT, RUN },
+        cwd = HOME,
+      },
+    })
+    if not block or not block.block_id then fail("new_block: " .. tostring(err)) end
   end
-  -- A new tab is not proof that the Lua listener started. Concurrent launches
+  -- A new block is not proof that the Lua listener started. Concurrent launches
   -- must all return the elected listener's ID, not their own transient tab.
   for _ = 1, 50 do
     local id = read_file(RUN .. "/.watchdog-ready")
     if id and id == watch_block() then return id end
     rex.sleep(0.1)
   end
-  fail("watchdog did not confirm startup; check the Rex watchdog tab")
+  fail("watchdog did not confirm startup; inspect the detached watchdog with rex capture")
 end
 
 function ops.watchdog()

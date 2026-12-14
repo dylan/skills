@@ -6,7 +6,7 @@
 
 # Supervise through completion by default. Detached leaves prompts to the user.
 # execution: supervised   # supervised | detached
-# One background tab per run. Thresholds are positive whole seconds.
+# One hidden terminal per run. Thresholds are positive whole seconds.
 # watchdog:
 #   enabled: true
 #   notifications: true

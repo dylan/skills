@@ -95,14 +95,14 @@ For example, `codex --sandbox workspace-write --ask-for-approval on-request --ad
 
 ## Watchdog
 
-The first monitored start opens a background Rex tab named **Rex watchdog**. A separate Lua process listens for worker events and checks the run every two seconds, including workers added later. It continues after the orchestrator returns and exits once the last monitored worker is closed. A worker that finished but still has an open terminal counts as open. The watcher never answers, approves, wakes an agent or consumes a wait result. Keep using `op=wait`.
+The first monitored start creates a detached Rex terminal for the watchdog. It stays out of the tab bar and leaves focus unchanged, regardless of worker placement. A separate Lua process listens for worker events and checks the run every two seconds, including workers added later. It continues after the orchestrator returns and exits once the last monitored worker is closed. A worker that finished but still has an open terminal counts as open. The watcher never answers, approves, wakes an agent or consumes a wait result. Keep using `op=wait`.
 
 On each `start`, pass `execution=detached` for detached runs, and translate `watchdog.enabled` to `watchdog=true|false`. Pass other saved watchdog fields directly, for example `notifications=false stall_timeout=900`. All thresholds are positive whole seconds. Settings apply to that worker.
 
 - Permission, sign-in and failure alerts fire on detection. Questions wait 30 seconds (`question_timeout`), idle workers without output 60 (`idle_timeout`).
 - During supervised work, `wait` refreshes a timestamp per target. After 60 seconds without a wait (`unattended_timeout`), a working worker triggers a warning. Detached workers skip this check.
 - After 600 seconds without a change to status or the last 12 nonempty screen lines (`stall_timeout`), inspect the worker. Quiet jobs can still be working and spinners can look like progress.
-- The tab logs each alert once per episode. By default the watcher requests a macOS notification on the Rex host, falling back to a terminal bell if unavailable. `notifications=false` keeps only the tab log. Alerts include a name and reason, never screen contents.
+- The detached terminal logs each alert once per episode. By default the watcher requests a macOS notification on the Rex host, falling back to a terminal bell if unavailable. `notifications=false` keeps only the terminal log. Alerts include a name and reason, never screen contents.
 
 `start` and `list` return `watchdog_block` when available. Report a `watchdog_error` without retrying the worker launch. If a monitored run loses its watcher, use `op=watchdog` with the original target and run directory. Read the log with `rex capture -s "$sid" -b "$watchdog_block" --trim`. Restarting resets the timers and alert history.
 
