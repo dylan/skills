@@ -98,18 +98,21 @@ The `c64-hardware` skill gives exact numbers instead of recalled ones. The agent
 
 ## rigor
 
-Holds tasks and their results to a professional's standard. Before the work, `/deepen` and `/narrow` rewrite the prompt; after it, `/prove` runs the check that could show the result is wrong.
+Holds tasks and their results to a professional's standard. Use `/narrow` to set the question, `/range` to find a better approach and `/deepen` to ask for the steps a professional would take. Once the work runs, use `/prove` to check the result.
 
 ```sh
 /plugin install rigor@dylan    # Claude Code
-npx skills add dylan/skills --skill deepen    # any agent
 npx skills add dylan/skills --skill narrow    # any agent
+npx skills add dylan/skills --skill range    # any agent
+npx skills add dylan/skills --skill deepen    # any agent
 npx skills add dylan/skills --skill prove    # any agent
 ```
 
-The `/deepen` skill rewrites a prompt so the work goes deeper without growing. It names the professional whose standards apply and answers four questions as that person: what they would do that the prompt doesn't ask for, the rawest material they would start from, the methods and tools they would use, and a check outside you and the agent that would show the result is right. It then rewrites the prompt to ask for exactly that, and offers to run it.
+The `/narrow` skill cuts a sprawling prompt down to the question that matters. It names the real question, what the professional would refuse to do, what can be cut or deferred, and the smallest result that would settle the question. The rewritten prompt ends with a list of everything deferred, so you can see every cut.
 
-The `/narrow` skill cuts a sprawling prompt down to the question that matters. It names the real question, what the professional would refuse to do, what can be cut or deferred, and the smallest result that would settle the question. The rewritten prompt ends with a list of everything deferred, so you can see every cut. When a task is both too broad and too shallow, run `/narrow` first and then `/deepen`.
+The `/range` skill asks what the task should make possible and who in another field faces the same decision. It shows how each proposed approach fits the task, what it changes and where it breaks. It offers one prompt you can run now, keeping your original approach when it fits best.
+
+The `/deepen` skill rewrites a prompt so the work goes deeper without growing. It names the professional whose standards apply and answers four questions as that person: what they would do that the prompt doesn't ask for, the rawest material they would start from, the methods and tools they would use, and a check outside you and the agent that would show the result is right. It then rewrites the prompt to ask for exactly that, and offers to run it.
 
 The `/prove` skill tests finished work. It splits a result into testable claims and picks a check for each that can fail: running the code, taking a measurement, a known-answer case or the primary source. It writes down each pass condition before running the check. Each claim comes back passed, failed or unverified, and a check that didn't run never counts as a pass. It leaves fixes to you.
 

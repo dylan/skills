@@ -1,5 +1,10 @@
 # Changelog
 
+## rigor v1.1.0 — 2026-12-15
+
+- `/range` traces a task to its purpose and borrows methods from fields that face the same problem
+- For each candidate, `/range` shows how the method fits, what it changes and where it breaks. It offers a prompt the user can run now and keeps the original framing when it fits best
+
 ## rigor v1.0.1 — 2026-12-14
 
 - With no argument, `deepen` works on the most recent rewritten prompt (such as one from `narrow`) and leaves out what it deferred
