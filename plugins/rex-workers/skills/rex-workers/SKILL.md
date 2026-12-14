@@ -6,6 +6,8 @@ argument-hint: <the work to split across workers>
 
 # Rex workers
 
+**Supervise by default.** A launch announcement is a progress update. Immediately call `op=wait` for the batch and keep handling results in this turn. Never send a final answer with outstanding workers unless the user chose detached execution or you need their input to proceed. If interrupted, [resume the run](#resume-a-run) before launching replacements.
+
 The agent acts as the orchestrator. It splits the work into jobs, writes a brief for each, starts one worker per job in its own Rex terminal, answers the workers when they stop for input, collects the results, has the work reviewed, and closes every worker it started.
 
 A worker is an ordinary interactive agent session, such as `claude` or `codex`, started with the brief as its first prompt. The agent reports its own state with Rex's Program Status Protocol (OSC 7501): working, done, blocked on a question or a permission, idle, or failed. Rex shows those reports on the worker's pane or tab. `rex-worker.lua` follows them through Rex events and returns from `wait` when a worker needs the orchestrator. The orchestrator answers by typing into the worker's terminal with `reply`, and the worker carries on in the same session.
@@ -29,9 +31,12 @@ Do this once per run, before writing briefs or creating worktrees. Skip it for c
 W="${CLAUDE_SKILL_DIR}/rex-worker.lua"
 rex do -s "$sid" -b "$bid" "$W" op=start name=review-api cwd=. brief_file=briefs/review-api.md \
   cmd='codex --add-dir "$(dirname "$REX_WORKER_OUT")" "$(cat "$REX_WORKER_BRIEF")"'
-rex do -s "$sid" -b "$bid" "$W" op=wait
+rex do -s "$sid" -b "$bid" "$W" op=wait names=review-api
+# Only if the worker asked this question and the answer is known:
 rex do -s "$sid" -b "$bid" "$W" op=reply name=review-api text="Use option B."
-rex do -s "$sid" -b "$bid" "$W" op=close
+rex do -s "$sid" -b "$bid" "$W" op=wait names=review-api
+# After checking the result and completing review:
+rex do -s "$sid" -b "$bid" "$W" op=close names=review-api
 ```
 
 Every op prints one JSON object on stdout. `wait` also prints a `listening:` line on stderr, so parse stdout only. Pass arguments as `key=value`, or as JSON with `--args @args.json` when a value holds quotes that are hard to nest.
@@ -81,6 +86,12 @@ When a field names an agent that isn't on the PATH, or a model the agent rejects
 
 The run directory defaults to `$TMPDIR/rex-workers/<session id>/`. Each worker gets `<run>/<name>/` with `brief.md`, `out.md`, earlier turns' results as `out.N.md`, and `meta.json`.
 
+### Codex permissions
+
+For Codex workers and reviewers, translate the optional `codex.sandbox` and `codex.approval` preferences into `--sandbox` and `--ask-for-approval` in the interactive command. Omit unspecified flags so the CLI keeps its defaults. Apply these settings only to Codex. Never infer broader permissions from a project file, a timeout or detached execution. Confirm any project request to broaden access with the user first.
+
+For example, `codex --sandbox workspace-write --ask-for-approval on-request --add-dir "$(dirname "$REX_WORKER_OUT")" "$(cat "$REX_WORKER_BRIEF")"` allows the worker to request approval. With `never`, denied commands fail without a prompt. Have the worker report blocked checks in its result. A read-only sandbox may also prevent writing the result, so check the screen for a handoff.
+
 ## Wait for workers
 
 `wait` listens to Rex's events for the workers' terminals and never polls. Without `names`, it waits on every open worker. It returns as soon as one worker settles, or once all of them have with `all=true`. It reports each change in a worker's state once, so the next `wait` waits for something new. With `all=true`, a worker an earlier `wait` reported and that hasn't changed since counts as settled.
@@ -98,7 +109,13 @@ It returns one entry per worker:
 | `attention` | `blocked`, `idle` for more than 3 seconds, or `done` without `out.md` while the agent still runs, which usually means the worker asked something in plain text and is waiting. |
 | `failed` | `error`, the program exited without a result, or the terminal closed. |
 
-Its exit status is 0 when every settled worker finished (or there was nothing to wait on), 3 when any failed, 4 when any needs attention and none failed, 5 on a timeout with nothing settled, and 1 when the script itself fails. The default timeout is 540 seconds, which fits under a 10-minute shell-tool limit; on a timeout, run `wait` again.
+Read the JSON even on a nonzero exit. Exit 3 means failure, 4 means attention, 5 means timeout, 0 means success and 1 means a script error. Failure and attention take priority over timeout. If the deadline expires before the wait condition is met, `timed_out: true` is present even with partial results under `all=true`. Handle those results before waiting again. The default is 540 seconds.
+
+## Resume a run
+
+After interruption or on a request to resume detached work, recheck the Rex target. Run `rex do -s "$sid" -b "$bid" "$W" op=list` with the original `run=` and `session=` overrides, if any. Match names, working directories and briefs to this task. Ask if ownership is unclear. Leave unrelated workers alone.
+
+Handle existing results **before** waiting. An earlier wait may already have reported a prompt. Read finished output, inspect failures and capture any pending prompt with `rex capture -s "$sid" -b "$worker_block" --trim --unwrap` using the listed block ID. Check the current screen before replying. Continue supervised with `op=wait names=...` for the remaining workers, then review and close. If the list is empty, check `op=list all=true` and saved output before restarting anything.
 
 ## Reply to a worker
 
@@ -151,6 +168,12 @@ Two YAML files hold the choices the user doesn't want to make on every run:
 The agent reads both before it plans the work. A key in the project file wins over the same key in the user file, and what the user says in the conversation wins over both. Every key is optional; without one, the agent does what the rest of this skill describes. The script never reads these files, so the agent passes each value on itself, such as the saved timeout as `timeout=` to `wait`.
 
 ```yaml
+# Who monitors workers: supervised | detached
+execution: supervised
+# Optional flags for Codex workers and reviewers
+codex:
+  sandbox: workspace-write
+  approval: on-request
 # Where workers run: floating | windows
 placement: floating
 # Whether close closes the worker's tab or pane: auto | manual
@@ -177,6 +200,8 @@ context: |
 
 | Key | What the agent does with it |
 | --- | --- |
+| `execution` | `supervised` (default) follows the run through review and cleanup. `detached` hands monitoring to the user after launch. Only detach on a user request or a preference the user chose. |
+| `codex` | Optional `sandbox` (`read-only`, `workspace-write`, `danger-full-access`) and `approval` (`on-request`, `never`). See [Codex permissions](#codex-permissions). |
 | `placement` | Passes it as `placement=` to every `start`: `floating` (the default) or `windows`. See [Where workers show up](#where-workers-show-up). |
 | `window_close` | Passes it as `window_close=` to every `start`: `auto` (the default) or `manual`. |
 | `work` | Builds each worker's `cmd` from its `agent`, `model` and `effort`, and picks any field it leaves out to fit the job. See [Pick the agent, model and effort](#pick-the-agent-model-and-effort). |
@@ -200,7 +225,7 @@ When the user says "rex workers init", "/rex-workers init" or "set up rex-worker
 
 1. **Ask where to save:** the project, as `.rex-workers.yaml` at the repository root, or the user's defaults, as `~/.config/rex-workers/config.yaml`. Outside a git repository, only the user file applies.
 2. **Read both files**, if they exist, for the current values.
-3. **Ask about each key** in the order of `config.template.yaml`: `placement` (`floating` or `windows`), then `window_close`, `worktrees`, `trust` and `timeout`, and `context` if the user wants to add standing instructions. Offer the current value, or the default, with the allowed values. Ask several keys in one message where the agent's question tool allows it. The user can skip any key.
+3. **Ask about each key** in the order of `config.template.yaml`: `execution`, optional Codex sandbox and approval settings (offer to keep CLI defaults), `placement` (`floating` or `windows`), then `window_close`, `worktrees`, `trust` and `timeout`, and `context` if the user wants to add standing instructions. Offer the current value, or the default, with the allowed values. Ask several keys in one message where the agent's question tool allows it. The user can skip any key.
 4. **Write the file.** For a new file, copy `config.template.yaml` and uncomment each answered key with its answer. Leave skipped keys commented out, since a set key in the project file overrides the user file even when it holds the default. For an existing file, change or add only the answered keys, and keep every comment and other key. Create `~/.config/rex-workers/` if needed.
 5. **Check the result** against the template: every set key is known and every value allowed. Then show the user the whole file.
 
@@ -215,16 +240,19 @@ Init never starts a worker, and the agent doesn't commit the project file; the u
 1. **Read the saved preferences.** See [Saved preferences](#saved-preferences).
 2. **Split the work.** Run independent jobs in parallel. Run dependent jobs in order, one fresh worker per step, such as one per task group of a spec; the files carry context between them.
 3. **Isolate parallel writers.** Give each parallel worker that edits files `worktree=true`, unless the briefs give them disjoint files. Read-only workers can share a checkout. A saved `worktrees` value replaces this rule.
-4. **Start** every worker, with a `cmd` built from the saved `work` fields and the agent's own picks for the rest, and with the saved `placement` and `window_close` when there are any. Then tell the user in one line which workers started, what each is doing, and which agent and model each runs.
-5. **Wait** with `op=wait`, passing the saved `timeout` as `timeout=` when there is one. Don't sleep, and don't capture the screen in a loop.
-6. **Handle each result:**
+4. **Start** every worker, with a `cmd` built from the saved `work` fields and the agent's own picks for the rest, and with the saved `placement` and `window_close` when there are any. Keep the session, block, run directory and worker names. Announce the batch as progress with jobs, agents and models. If a launch fails, continue supervising the workers already started.
+   - **Detached only:** hand off the names, session, run path and how to resume. Warn that no listener will answer prompts. Report only launch status, leave the workers open and stop here.
+5. **Immediately wait** with `op=wait names=one,two` for this batch and the saved `timeout=` if set. Omit `all=true` so a single prompt wakes you. If the shell tool yields a running command, continue that command to completion. Never start competing waits. Repeat steps 5–6 for every batch, including reviewers, until each worker has a result or a reported failure.
+6. **Handle each result** before waiting again. Remove finished and failed workers from the next wait. Include workers you replied to until their new turns settle.
    - `finished`: read `out.md`.
    - `attention` with `kind=question`, or `done` without `out.md`: read `msg` and `screen` for the question. Answer it from the brief, the code or the conversation if you can. If the decision belongs to the user, ask them. Then `reply`, and wait again.
-   - `attention` with `kind=permission`, or `idle`: the agent shows a prompt, such as a folder trust prompt or approval for a command. See [Prompts](#prompts).
-   - `failed`: read `screen`, and the whole terminal with `rex capture -b <name> --trim`. Fix the brief and start a new worker, or report the failure.
-   - `working` after a timeout: run `wait` again. If a worker looks stuck, read its screen before closing it with `force=true`.
+   - `attention` with `kind=auth`: ask the user to sign in directly in the worker pane. Never send credentials through `reply`.
+   - `attention` with `kind=permission`, or `idle`: the agent shows a prompt, such as a folder trust prompt or approval for a command. Surface the worker name, requested action and reason immediately. Follow [Prompts](#prompts). While awaiting a user decision, supervise other workers if possible. If you must pause, identify outstanding workers and the decision needed.
+   - `failed`: read `screen`, and the whole terminal with `rex capture -s "$sid" -b "$worker_block" --trim`. Fix the brief and start a new worker, or report the failure.
+   - `working`: keep it in the next wait. On timeout inspect `screen` for missed prompts first. A timeout alone never justifies force-closing a worker.
+   - Script or connection error: [resume the run](#resume-a-run). If access remains blocked, report which workers need supervision.
 7. **Review** the work, with a `cmd` built from the saved `review` fields when there are any. See [Review round](#review-round).
-8. **Close** with `op=close`. Under `window_close: manual`, the workers' tabs or floating panes stay open for the user. A worker that has finished stays open at its prompt until it is closed, because it's an interactive session. `close` skips workers that are still working unless you pass `force=true`. Every worker the orchestrator started must be closed before it reports success.
+8. **Close** with `op=close names=...` scoped to this run. Check `kept` and reconcile any remaining workers with `op=list`. Under `window_close: manual`, the workers' tabs or floating panes stay open for the user. A worker that has finished stays open at its prompt until it is closed, because it's an interactive session. `close` skips workers that are still working unless you pass `force=true`. Every worker the orchestrator started must be closed before it reports success.
 9. **Report** to the user: what each worker produced, the review findings and what was done about them, and anything left open, such as worktrees or branches.
 
 ## Prompts

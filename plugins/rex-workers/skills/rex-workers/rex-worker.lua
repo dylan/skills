@@ -588,8 +588,8 @@ function ops.wait()
       local code = 0
       if worst == "failed" then code = 3
       elseif worst == "attention" then code = 4
-      elseif worst == nil and timed_out then code = 5 end
-      return { run = RUN, timed_out = timed_out and worst == nil or nil, workers = out }, code
+      elseif timed_out then code = 5 end
+      return { run = RUN, timed_out = timed_out or nil, workers = out }, code
     end)
     if not ok then emit({ run = RUN, error = tostring(result) }, 1) end
     emit(result, code)
@@ -653,7 +653,10 @@ function ops.wait()
 
   if #targets == 0 then finish(false) return end
   for _, m in ipairs(targets) do check(m, false) end
-  if not finished and timeout > 0 then rex.after(timeout, function() finish(true) end) end
+  if not finished and timeout > 0 then
+    -- A completed wait can still be giving the terminal time to draw its screen.
+    rex.after(timeout, function() finish(not done_waiting()) end)
+  end
 end
 
 -- Keys for reply keys=, by name. Anything else is sent as typed.
