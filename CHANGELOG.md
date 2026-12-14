@@ -1,5 +1,15 @@
 # Changelog
 
+## rigor v1.0.1 — 2026-12-14
+
+- With no argument, `deepen` works on the most recent rewritten prompt (such as one from `narrow`) and leaves out what it deferred
+- `deepen` names sources, tools and numbers only where the prompt or context supports them, and marks proposed tools and thresholds as proposals
+- When no permitted source can be reached, `deepen` makes getting one the first step of the rewrite
+- If the prompt already includes the professional's routine steps, `deepen` keeps that method instead of adding one
+- `deepen` rejects a check that shares the work's likely mistake and says which part of the goal stays unverified
+- `deepen` compares the finished rewrite with the original, restoring dropped goals, constraints and exclusions and removing added deliverables
+- The four answers are as brief as the specifics allow, with no fixed sentence count
+
 ## rex-workers v0.4.0 — 2026-12-14
 
 - Keep coordination in the current conversation and follow the caller’s workflow and review policy
