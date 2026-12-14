@@ -128,7 +128,11 @@ When you ask to run workers, the agent loads the installed `rex` skill (or reads
 
 The `rex-workers` skill drives `rex-worker.lua`, a script it runs with `rex do`. Each worker is an ordinary interactive agent session, started in its own terminal from a command line the orchestrator builds from the agent, model and effort you saved, or that it picks to fit the job. The agents report their own state through Rex's Program Status Protocol (OSC 7501): working, done, waiting on a question or a permission, or failed. The script follows those reports through Rex events, without polling.
 
-The orchestrator supervises workers by default. It announces the launch, waits for the first worker that needs attention or finishes, and continues through review and cleanup. Ask to resume a run after an interruption so it can check for missed prompts and completed results. With `execution: detached`, you take over monitoring after launch. There is no background listener once the orchestrator stops waiting.
+The orchestrator supervises workers by default. It announces the launch, waits for the first worker that needs attention or finishes, and continues through review and cleanup. Ask to resume a run after an interruption so it can check for missed prompts and completed results. With `execution: detached`, you take over monitoring after launch. The watchdog keeps listening even if the orchestrator returns.
+
+The first monitored worker starts one **Rex watchdog** tab per run. It alerts on permissions, sign-in requests and failures, unanswered questions (30 seconds), idle workers without output (60 seconds), missing supervision (60 seconds) and unchanged status and screen output (10 minutes). Detached workers skip the supervision warning. An alert is a reason to check the pane. The watchdog never answers prompts or restarts the orchestrator.
+
+Alerts appear in the tab and use macOS notifications on the Rex host when available, with a terminal bell as fallback. Set `watchdog.notifications: false` for the tab alone or `watchdog.enabled: false` to opt out. Close the monitored workers to end the watcher. Ask the agent to run `op=watchdog` if you close its tab by mistake.
 
 For Codex workers and reviewers, `codex.sandbox` sets `--sandbox` and `codex.approval` sets `--ask-for-approval`. Omit them to keep your CLI defaults. With `approval: never`, a sandbox denial fails without asking for permission. Detached execution leaves permissions unchanged.
 
@@ -140,6 +144,13 @@ You can save your choices in YAML so the agent stops asking: your defaults in `~
 
 ```yaml
 execution: supervised         # supervised | detached
+watchdog:
+  enabled: true
+  notifications: true
+  unattended_timeout: 60
+  stall_timeout: 600
+  question_timeout: 30
+  idle_timeout: 60
 codex:
   sandbox: workspace-write    # read-only | workspace-write | danger-full-access
   approval: on-request        # on-request | never

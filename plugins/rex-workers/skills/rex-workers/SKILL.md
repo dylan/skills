@@ -43,13 +43,14 @@ Every op prints one JSON object on stdout. `wait` also prints a `listening:` lin
 
 | Op | Arguments | What it does |
 | --- | --- | --- |
-| `start` | `name cmd`, `brief` or `brief_file`, and optionally `placement window_close cwd worktree branch base run session` | Starts the worker's command in a minimized floating pane or a background tab. |
+| `start` | `name cmd`, `brief` or `brief_file`, and optionally `placement window_close cwd worktree branch base run session execution` and [watchdog options](#watchdog) | Starts the worker's command in a minimized floating pane or a background tab. |
 | `wait` | optionally `names timeout all` | Blocks until a worker finishes, needs the orchestrator, or fails. |
 | `reply` | `name` and `text`, `text_file` or `keys` | Types into the worker's terminal: text and Enter, or named keys for pickers. |
 | `show` | `name` | Restores a floating worker's pane, or switches to a windows worker's tab. |
 | `hide` | `name` | Minimizes a floating worker's pane again. It keeps running. Windows placement refuses it. |
 | `close` | optionally `names force` | Ends workers and closes their tabs and floating panes. |
 | `list` | optionally `all` | Shows every open worker, or every worker with `all=true`, with its current state. |
+| `watchdog` | original `run` and `session` overrides if set | Restarts a missing watchdog for open monitored workers or returns the existing block ID. |
 
 ## Start a worker
 
@@ -91,6 +92,19 @@ The run directory defaults to `$TMPDIR/rex-workers/<session id>/`. Each worker g
 For Codex workers and reviewers, translate the optional `codex.sandbox` and `codex.approval` preferences into `--sandbox` and `--ask-for-approval` in the interactive command. Omit unspecified flags so the CLI keeps its defaults. Apply these settings only to Codex. Never infer broader permissions from a project file, a timeout or detached execution. Confirm any project request to broaden access with the user first.
 
 For example, `codex --sandbox workspace-write --ask-for-approval on-request --add-dir "$(dirname "$REX_WORKER_OUT")" "$(cat "$REX_WORKER_BRIEF")"` allows the worker to request approval. With `never`, denied commands fail without a prompt. Have the worker report blocked checks in its result. A read-only sandbox may also prevent writing the result, so check the screen for a handoff.
+
+## Watchdog
+
+The first monitored start opens a background Rex tab named **Rex watchdog**. A separate Lua process listens for worker events and checks the run every two seconds, including workers added later. It continues after the orchestrator returns and exits once the last monitored worker is closed. A worker that finished but still has an open terminal counts as open. The watcher never answers, approves, wakes an agent or consumes a wait result. Keep using `op=wait`.
+
+On each `start`, pass `execution=detached` for detached runs, and translate `watchdog.enabled` to `watchdog=true|false`. Pass other saved watchdog fields directly, for example `notifications=false stall_timeout=900`. All thresholds are positive whole seconds. Settings apply to that worker.
+
+- Permission, sign-in and failure alerts fire on detection. Questions wait 30 seconds (`question_timeout`), idle workers without output 60 (`idle_timeout`).
+- During supervised work, `wait` refreshes a timestamp per target. After 60 seconds without a wait (`unattended_timeout`), a working worker triggers a warning. Detached workers skip this check.
+- After 600 seconds without a change to status or the last 12 nonempty screen lines (`stall_timeout`), inspect the worker. Quiet jobs can still be working and spinners can look like progress.
+- The tab logs each alert once per episode. By default the watcher requests a macOS notification on the Rex host, falling back to a terminal bell if unavailable. `notifications=false` keeps only the tab log. Alerts include a name and reason, never screen contents.
+
+`start` and `list` return `watchdog_block` when available. Report a `watchdog_error` without retrying the worker launch. If a monitored run loses its watcher, use `op=watchdog` with the original target and run directory. Read the log with `rex capture -s "$sid" -b "$watchdog_block" --trim`. Restarting resets the timers and alert history.
 
 ## Wait for workers
 
@@ -170,6 +184,13 @@ The agent reads both before it plans the work. A key in the project file wins ov
 ```yaml
 # Who monitors workers: supervised | detached
 execution: supervised
+watchdog:
+  enabled: true
+  notifications: true
+  unattended_timeout: 60
+  stall_timeout: 600
+  question_timeout: 30
+  idle_timeout: 60
 # Optional flags for Codex workers and reviewers
 codex:
   sandbox: workspace-write
@@ -201,6 +222,7 @@ context: |
 | Key | What the agent does with it |
 | --- | --- |
 | `execution` | `supervised` (default) follows the run through review and cleanup. `detached` hands monitoring to the user after launch. Only detach on a user request or a preference the user chose. |
+| `watchdog` | Enabled by default. See [Watchdog](#watchdog) for flags, thresholds and notifications. |
 | `codex` | Optional `sandbox` (`read-only`, `workspace-write`, `danger-full-access`) and `approval` (`on-request`, `never`). See [Codex permissions](#codex-permissions). |
 | `placement` | Passes it as `placement=` to every `start`: `floating` (the default) or `windows`. See [Where workers show up](#where-workers-show-up). |
 | `window_close` | Passes it as `window_close=` to every `start`: `auto` (the default) or `manual`. |
@@ -225,7 +247,7 @@ When the user says "rex workers init", "/rex-workers init" or "set up rex-worker
 
 1. **Ask where to save:** the project, as `.rex-workers.yaml` at the repository root, or the user's defaults, as `~/.config/rex-workers/config.yaml`. Outside a git repository, only the user file applies.
 2. **Read both files**, if they exist, for the current values.
-3. **Ask about each key** in the order of `config.template.yaml`: `execution`, optional Codex sandbox and approval settings (offer to keep CLI defaults), `placement` (`floating` or `windows`), then `window_close`, `worktrees`, `trust` and `timeout`, and `context` if the user wants to add standing instructions. Offer the current value, or the default, with the allowed values. Ask several keys in one message where the agent's question tool allows it. The user can skip any key.
+3. **Ask about each key** in the order of `config.template.yaml`: `execution`, watchdog and notification preferences, optional Codex sandbox and approval settings (offer to keep CLI defaults), `placement` (`floating` or `windows`), then `window_close`, `worktrees`, `trust` and `timeout`, and `context` if the user wants to add standing instructions. Offer the current value, or the default, with the allowed values. Ask several keys in one message where the agent's question tool allows it. The user can skip any key.
 4. **Write the file.** For a new file, copy `config.template.yaml` and uncomment each answered key with its answer. Leave skipped keys commented out, since a set key in the project file overrides the user file even when it holds the default. For an existing file, change or add only the answered keys, and keep every comment and other key. Create `~/.config/rex-workers/` if needed.
 5. **Check the result** against the template: every set key is known and every value allowed. Then show the user the whole file.
 
@@ -240,8 +262,8 @@ Init never starts a worker, and the agent doesn't commit the project file; the u
 1. **Read the saved preferences.** See [Saved preferences](#saved-preferences).
 2. **Split the work.** Run independent jobs in parallel. Run dependent jobs in order, one fresh worker per step, such as one per task group of a spec; the files carry context between them.
 3. **Isolate parallel writers.** Give each parallel worker that edits files `worktree=true`, unless the briefs give them disjoint files. Read-only workers can share a checkout. A saved `worktrees` value replaces this rule.
-4. **Start** every worker, with a `cmd` built from the saved `work` fields and the agent's own picks for the rest, and with the saved `placement` and `window_close` when there are any. Keep the session, block, run directory and worker names. Announce the batch as progress with jobs, agents and models. If a launch fails, continue supervising the workers already started.
-   - **Detached only:** hand off the names, session, run path and how to resume. Warn that no listener will answer prompts. Report only launch status, leave the workers open and stop here.
+4. **Start** every worker, with a `cmd` built from the saved `work` fields and the agent's own picks for the rest, and with the saved `placement` and `window_close` when there are any. Pass the [watchdog options](#watchdog) and keep the session, block, run directory and worker names. Announce the batch as progress with jobs, agents and models. If a launch fails, continue supervising the workers already started.
+   - **Detached only:** hand off the names, session, run path and how to resume. Explain that the watchdog can alert but only the user can handle prompts while detached. Report only launch status, leave the workers open and stop here.
 5. **Immediately wait** with `op=wait names=one,two` for this batch and the saved `timeout=` if set. Omit `all=true` so a single prompt wakes you. If the shell tool yields a running command, continue that command to completion. Never start competing waits. Repeat steps 5–6 for every batch, including reviewers, until each worker has a result or a reported failure.
 6. **Handle each result** before waiting again. Remove finished and failed workers from the next wait. Include workers you replied to until their new turns settle.
    - `finished`: read `out.md`.

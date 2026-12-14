@@ -6,6 +6,14 @@
 
 # Supervise through completion by default. Detached leaves prompts to the user.
 # execution: supervised   # supervised | detached
+# One background tab per run. Thresholds are positive whole seconds.
+# watchdog:
+#   enabled: true
+#   notifications: true
+#   unattended_timeout: 60
+#   stall_timeout: 600
+#   question_timeout: 30
+#   idle_timeout: 60
 # Codex workers and reviewers only. Omit either flag to keep its CLI default.
 # codex:
 #   sandbox: workspace-write   # read-only | workspace-write | danger-full-access

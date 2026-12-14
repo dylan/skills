@@ -423,6 +423,194 @@ local function launch(m, layout)
   if merr then fail("set_layer_state: " .. tostring(merr)) end
 end
 
+---------------------------------------------------------------------------
+-- One independent Rex tab per run. It observes workers but never consumes
+-- wait results, answers prompts, or writes worker metadata.
+
+local function watch_options()
+  if A.execution and A.execution ~= "supervised" and A.execution ~= "detached" then
+    fail("execution must be supervised or detached")
+  end
+  local function flag(key)
+    if A[key] == nil or truthy(A[key]) then return true end
+    if A[key] == false or A[key] == "false" then return false end
+    fail(key .. " must be true or false")
+  end
+  if not flag("watchdog") then return nil end
+  local opts = { notifications = flag("notifications"), detached = A.execution == "detached" }
+  for key, default in pairs({ question_timeout = 30, idle_timeout = 60,
+                              unattended_timeout = 60, stall_timeout = 600 }) do
+    local n = tonumber(A[key] or default)
+    if not n or n < 1 or n % 1 ~= 0 then fail(key .. " must be a positive integer") end
+    opts[key] = n
+  end
+  return opts
+end
+
+-- A short, stable label private to this run. Block IDs sort by creation
+-- time, so concurrent starts can elect the same watcher without a lock.
+local function watch_label()
+  local h = 0
+  for i = 1, #RUN do h = (h * 131 + RUN:byte(i)) % 4294967291 end
+  return string.format("watchdog:%08x", h)
+end
+
+local function watch_block()
+  local r, err = rex.call("session.list_blocks", { session_id = SID })
+  if not r then fail("list_blocks: " .. tostring(err)) end
+  local label, first = watch_label()
+  for _, b in ipairs(r.blocks or {}) do
+    if b.label == label and (not first or b.block_id < first) then
+      local proc = probe(b)
+      if proc and not proc.last_exit then first = b.block_id end
+    end
+  end
+  return first
+end
+
+local function ensure_watch()
+  if not watch_block() then
+    local watcher = { placement = "windows", name = "Rex watchdog" }
+    launch(watcher, { block = { flavor = SHELL_FLAVOR, label = watch_label(), options = {
+      command = { "sh", "-c", 'exec rex --autostart=false do -s "$1" -b "$REX_BLOCK" "$2" op=watch "run=$3"',
+                  "rex-watch", SID, SCRIPT, RUN },
+      cwd = HOME,
+    } } })
+  end
+  -- A new tab is not proof that the Lua listener started. Concurrent launches
+  -- must all return the elected listener's ID, not their own transient tab.
+  for _ = 1, 50 do
+    local id = read_file(RUN .. "/.watchdog-ready")
+    if id and id == watch_block() then return id end
+    rex.sleep(0.1)
+  end
+  fail("watchdog did not confirm startup; check the Rex watchdog tab")
+end
+
+function ops.watchdog()
+  for _, m in ipairs(all_metas(RUN)) do
+    if m.watch and not m.closed and probe(m) then
+      emit({ run = RUN, watchdog_block = ensure_watch() })
+      return
+    end
+  end
+  fail("no open workers with watchdog enabled")
+end
+
+-- A separate lease per worker lets the watcher distinguish a long wait
+-- from an orchestrator that returned or crashed. Never overwrite meta.json.
+local function heartbeat(targets)
+  local interval
+  for _, m in ipairs(targets) do
+    if m.watch and not m.watch.detached and not m.closed then
+      interval = math.min(interval or 15, m.watch.unattended_timeout / 3)
+      local f = io.open(m.dir .. "/.waiting", "w")
+      if f then
+        f:write(m.block_id, " ", tostring(os.time()))
+        f:close()
+      end
+    end
+  end
+  return interval
+end
+
+local function alert(m, reason)
+  local text = m.name .. ": " .. reason
+  print(os.date("%H:%M:%S") .. "  " .. text)
+  if not m.watch.notifications then return end
+  -- Only fixed reasons and the validated worker name leave the terminal.
+  if exists("/usr/bin/osascript") then
+    local r = rex.exec({ "/usr/bin/osascript", "-e", "on run argv",
+      "-e", 'display notification (item 1 of argv) with title "Rex Workers"',
+      "-e", "end run", text })
+    if r and r.ok then return end
+  end
+  io.write("\7")
+  io.flush()
+end
+
+function ops.watch()
+  local tracked, ready = {}, false
+  local function inspect(m, s)
+    local now, opts = os.time(), m.watch
+    local t = tracked[m.block_id] or { name = m.name, since = now, last_wait = now }
+    tracked[m.block_id] = t
+    local result = result_of(m, s)
+    local state = table.concat({s.state, s.kind or "", s.record or "", s.msg or "", result or ""}, "|")
+    if result == "failed" then state = result end
+    if t.state ~= state then
+      t.state, t.since, t.warned = state, now, nil
+    end
+    local reason
+    if result == "failed" then reason = "worker failed"
+    elseif result == "attention" then
+      if s.kind == "permission" then reason = "permission requested"
+      elseif s.kind == "auth" then reason = "sign-in required"
+      elseif s.state == "idle" then
+        if not exists(m.out) and now - t.since >= opts.idle_timeout then reason = "idle without output" end
+      elseif now - t.since >= opts.question_timeout then reason = "waiting for an answer" end
+    elseif not result then
+      local progress = signature(s) .. (screen(m, 12) or "")
+      if t.progress ~= progress then
+        t.progress, t.changed, t.warned = progress, now, nil
+      elseif now - t.changed >= opts.stall_timeout then reason = "no visible progress" end
+    end
+    if reason and not t.warned then
+      t.warned = true
+      alert(m, reason)
+    end
+    if not opts.detached then
+      local id, stamp = (read_file(m.dir .. "/.waiting") or ""):match("^(%S+) (%d+)$")
+      if id == m.block_id then t.last_wait = tonumber(stamp) end
+      if now - t.last_wait < opts.unattended_timeout then
+        t.unattended = nil
+      elseif not t.unattended and not result then
+        t.unattended = true
+        alert(m, "no active wait from the orchestrator")
+      end
+    end
+  end
+
+  local function scan()
+    if watch_block() ~= rex.block_id then rex.stop(0) return end
+    local active, any_open = {}, false
+    for _, m in ipairs(all_metas(RUN)) do
+      if m.watch and not m.closed and m.block_id then
+        local s = status(m)
+        -- Keep the deduplication record for an externally closed terminal
+        -- while other workers continue. A normal close already marked it closed.
+        inspect(m, s)
+        active[m.block_id] = true
+        any_open = any_open or s.open
+      end
+    end
+    for id in pairs(tracked) do if not active[id] then tracked[id] = nil end end
+    if not any_open then rex.stop(0) return end
+    if not ready then
+      write_file(RUN .. "/.watchdog-ready", rex.block_id)
+      ready = true
+    end
+  end
+
+  local function changed(ctx, ev)
+    local id = ev.block_id or ctx.block_id
+    local t = tracked[id]
+    if not t then return end
+    local m = load_meta(t.name)
+    if m and m.watch and not m.closed and m.block_id == id then
+      local s = status(m)
+      -- Allow a concurrent close operation to finish saving its metadata.
+      if s.open then inspect(m, s) end
+    end
+  end
+  rex.on("terminal.program_status_changed", changed)
+  rex.on("terminal.program_status_removed", changed)
+  rex.on("terminal.child_exited", changed)
+  -- Reconcile late starts, closes and elapsed thresholds, even without events.
+  rex.every(2, scan)
+  scan()
+end
+
 -- Undo a failed start: close what launch opened, and remove the worktree,
 -- its branch and the worker's directory if this start created them.
 local function undo_start(m, made_dir)
@@ -485,6 +673,7 @@ function ops.start()
   local dir = RUN .. "/" .. name
   local m = {
     name = name, cmd = cmd, cwd = cwd, dir = dir, out = dir .. "/out.md", turn = 1,
+    watch = watch_options(),
     started_at = os.date("!%Y-%m-%dT%H:%M:%SZ"), placement = placement, window_close = window_close,
   }
   local brief = dir .. "/brief.md"
@@ -533,7 +722,13 @@ function ops.start()
     fail(err)
   end
 
+  local watcher, warning
+  if m.watch then
+    local ready, result = pcall(ensure_watch)
+    if ready then watcher = result else warning = tostring(result) end
+  end
   emit({
+    watchdog_block = watcher, watchdog_error = warning,
     name = name, block_id = m.block_id, window_id = m.window_id, layer_id = m.layer_id,
     placement = placement, window_close = window_close, cwd = m.cwd,
     brief = brief, out = m.out, dir = dir, run = RUN, worktree = m.worktree,
@@ -549,6 +744,8 @@ function ops.wait()
   local timeout = tonumber(A.timeout or 540) or fail("timeout must be a number of seconds")
   local want_all = truthy(A.all)
   local targets = pick_targets()
+  local interval = heartbeat(targets)
+  if interval then rex.every(interval, function() heartbeat(targets) end) end
 
   -- settled: workers with a new result; seen: workers whose result an earlier
   -- wait already reported and that haven't changed since. Neither blocks
@@ -767,6 +964,7 @@ function ops.list()
   local blocks = rex.call("session.list_blocks", { session_id = SID })
   for _, b in ipairs((blocks and blocks.blocks) or {}) do placed[b.block_id] = b.placement == "placed" end
   local everything = truthy(A.all)
+  local watcher = watch_block()
   local out = array()
   for _, m in ipairs(all_metas(RUN)) do
     if everything or not m.closed then
@@ -779,15 +977,17 @@ function ops.list()
         local _, layer = locate(m.block_id)
         shown = layer ~= nil and layer.state ~= "minimized"
       end
+      r.monitored = m.watch ~= nil and not m.closed
       r.placement, r.window_id, r.layer_id = m.placement, m.window_id, m.layer_id
       r.left_open, r.open, r.shown = m.left_open, s.open, shown
       r.cmd, r.cwd, r.turn, r.worktree = m.cmd, m.cwd, m.turn, m.worktree
       out[#out + 1] = r
     end
   end
-  emit({ run = RUN, session_id = SID, workers = out })
+  if watcher ~= read_file(RUN .. "/.watchdog-ready") then watcher = nil end
+  emit({ run = RUN, session_id = SID, workers = out, watchdog_block = watcher })
 end
 
-local op = str(A.op) or fail("pass op=start|wait|reply|show|hide|close|list")
+local op = str(A.op) or fail("pass op=start|wait|reply|show|hide|close|list|watchdog")
 local fn = ops[op] or fail("unknown op " .. op .. "; use start, wait, reply, show, hide, close or list")
 fn()
