@@ -4,6 +4,20 @@
 # Every key is optional. A commented-out key keeps its default and leaves the other
 # file's value in force, so uncomment only the keys you want to set here.
 
+# Supervise through completion by default. Detached leaves prompts to the user.
+# execution: supervised   # supervised | detached
+# One background tab per run. Thresholds are positive whole seconds.
+# watchdog:
+#   enabled: true
+#   notifications: true
+#   unattended_timeout: 60
+#   stall_timeout: 600
+#   question_timeout: 30
+#   idle_timeout: 60
+# Codex workers and reviewers only. Omit either flag to keep its CLI default.
+# codex:
+#   sandbox: workspace-write   # read-only | workspace-write | danger-full-access
+#   approval: on-request       # on-request | never (denied commands fail)
 # Where workers run: floating (a minimized floating pane each) | windows (a background tab each)
 # placement: floating
 # Whether close closes the worker's tab or pane: auto | manual (leaves it open to read and close by hand)

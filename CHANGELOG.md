@@ -1,5 +1,16 @@
 # Changelog
 
+## rex-workers v0.3.0 — 2026-12-14
+
+- A background Lua watchdog now monitors new workers, even when the orchestrator stops waiting. It alerts on prompts, failures, missing waits and possible stalls, then exits after cleanup
+- Configure notifications and warning thresholds per worker, disable monitoring with `watchdog.enabled: false` or restart a missing watcher with `op=watchdog`
+
+## rex-workers v0.2.0 — 2026-12-14
+
+- The orchestrator supervises each batch by default, surfaces prompts and checks for earlier results when resuming interrupted runs
+- Choose `execution: detached` to take over monitoring after launch, and optionally set Codex sandbox and approval flags for workers and reviewers
+- A partial `wait all=true` timeout sets `timed_out: true` and exits 5 unless failure or attention takes priority
+
 ## rex-workers v0.1.3 — 2026-12-12
 
 - Before starting workers, the agent consults the installed Rex guide and checks server access from its own shell
