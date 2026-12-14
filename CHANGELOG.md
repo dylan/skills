@@ -3,10 +3,10 @@
 ## rigor v1.0.1 — 2026-12-14
 
 - With no argument, `deepen` works on the most recent rewritten prompt (such as one from `narrow`) and leaves out what it deferred
-- `deepen` names sources, tools and numbers only where the prompt or context supports them, and marks proposed tools and thresholds as proposals
-- When no permitted source can be reached, `deepen` makes getting one the first step of the rewrite
-- If the prompt already includes the professional's routine steps, `deepen` keeps that method instead of adding one
-- `deepen` rejects a check that shares the work's likely mistake and says which part of the goal stays unverified
+- `deepen` names the higher target a professional would aim for, even if it sounds unreasonable, and keeps the prompt's method when it already covers the routine steps
+- The outside check gives quick feedback and can catch the work's likely mistake. `deepen` favors a tool or test the agent can run itself
+- For a hunch, the experiment is the check. A result that says whether to pursue the idea or drop it is enough
+- The user can start the rewrite now. When a source is missing or a number is unknown, `deepen` states a working assumption
 - `deepen` compares the finished rewrite with the original, restoring dropped goals, constraints and exclusions and removing added deliverables
 - The four answers are as brief as the specifics allow, with no fixed sentence count
 
