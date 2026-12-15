@@ -1,5 +1,12 @@
 # Changelog
 
+## rex-workers v0.4.0 — 2026-12-14
+
+- Keep coordination in the current conversation and follow the caller’s workflow and review policy
+- Follow live Rex placement after manual moves and check the observed status before sending native paste and key events
+- Restore missing monitoring with `op=resume` and surface watchdog issues through Rex Activity
+- Protect active nested workers and report cleanup failures
+
 ## rex-workers v0.3.1 — 2026-12-14
 
 - The watchdog runs in a detached Rex terminal, keeping the tab bar clear while alerts and log capture continue to work

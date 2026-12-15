@@ -210,10 +210,15 @@ RUN = RUN:gsub("/+$", "")
 local function read_meta(dir)
   local s = read_file(dir .. "/meta.json")
   if not s then return nil end
-  return rex.json.decode(s)
+  local m = rex.json.decode(s)
+  if m.session_id and m.session_id ~= SID then fail("worker belongs to another Rex session") end
+  return m
 end
 
-local function load_meta(name, run_dir) return read_meta((run_dir or RUN) .. "/" .. name) end
+local function load_meta(name, run_dir)
+  if not name:match("^[a-z0-9][a-z0-9-]*$") or #name > 32 then return nil end
+  return read_meta((run_dir or RUN) .. "/" .. name)
+end
 
 -- Every worker in a run directory, oldest first.
 local function all_metas(dir)
@@ -263,7 +268,8 @@ end
 -- wins, since it means the worker waits on someone; then the root record;
 -- then the newest child.
 local function worker_record(m)
-  local r = tcall(m, "program_status")
+  local r, err = tcall(m, "program_status")
+  if err then fail("program_status: " .. tostring(err)) end
   local root, blocked, newest
   for _, rec in ipairs((r and r.records) or {}) do
     if rec.state == "blocked" and not blocked then blocked = rec end
@@ -280,7 +286,16 @@ end
 -- The terminal's process info, or nil when the block no longer exists.
 local function probe(m)
   if not m.block_id then return nil end
-  return tcall(m, "process")
+  local proc, err = tcall(m, "process")
+  if not proc then
+    -- A failed RPC alone is not proof that a worker has disappeared.
+    local r, list_err = rex.call("session.list_blocks", { session_id = SID })
+    if not r then fail("list_blocks: " .. tostring(list_err)) end
+    for _, b in ipairs(r.blocks or {}) do
+      if b.block_id == m.block_id then fail("process: " .. tostring(err)) end
+    end
+  end
+  return proc
 end
 
 -- The last n non-empty lines of the worker's screen.
@@ -345,11 +360,18 @@ local function result_of(m, s)
   return nil
 end
 
+-- Bind a reply to both the terminal and the observed turn, even if a
+-- replacement worker has reused the name. No prompt text goes in the token.
+local function token(m, s)
+  return m.block_id .. "|" .. tostring(m.turn or 1) .. "|" .. signature(s)
+end
+
 -- One worker's entry in wait's and list's output.
 local function report(m, s, res)
   return {
     name = m.name, state = s.state, kind = s.kind, msg = s.msg, app = s.app,
     exit_code = s.exit_code, result = res or "working",
+    expected = s.open and token(m, s) or nil,
     out = m.out, out_exists = exists(m.out), block_id = m.block_id,
   }
 end
@@ -361,9 +383,15 @@ local ops = {}
 
 -- The window that holds a block, and the floating layer it's in, or nil when
 -- the block isn't placed in this session.
-local function locate(block_id)
+local function view()
+  local v, err = rex.call("session.view", { session_id = SID })
+  if not v then fail("session.view: " .. tostring(err)) end
+  return v
+end
+
+local function locate(block_id, snapshot)
   if not block_id then return nil end
-  local v = rex.call("session.view", { session_id = SID })
+  local v = snapshot or view()
   for _, w in ipairs((v and v.windows) or {}) do
     for _, l in ipairs(w.layers or {}) do
       for _, b in ipairs(l.blocks or {}) do
@@ -372,6 +400,19 @@ local function locate(block_id)
     end
   end
   return nil
+end
+
+-- A finished parent may still have a child working or awaiting a decision.
+local function active_descendant(m)
+  for _, child in ipairs(all_metas(m.dir .. "/run")) do
+    if not child.closed then
+      local s = status(child)
+      local result = result_of(child, s)
+      if s.open and (not result or result == "attention") then return child.name end
+      local active = active_descendant(child)
+      if active then return active end
+    end
+  end
 end
 
 -- Close a worker: first every open worker it started (its nested run), then
@@ -385,8 +426,9 @@ local function close_worker(m, closed, parent)
   local left_open = (m.window_close == "manual" and s.open) or nil
   -- Closing the only block of a tab or floating layer closes it too, and
   -- closing the block alone spares anything the user moved in beside it.
-  if not left_open and m.block_id then
-    rex.call("block.close", { session_id = SID, block_id = m.block_id })
+  if not left_open and m.block_id and s.open then
+    local _, err = rex.call("block.close", { session_id = SID, block_id = m.block_id })
+    if err then fail("close " .. m.name .. ": " .. tostring(err)) end
   end
   m.closed = true
   m.left_open = left_open
@@ -532,8 +574,21 @@ local function alert(m, reason)
   io.flush()
 end
 
+-- The worker owns its own Activity records. Only surface problems the
+-- watchdog inferred independently, using a fixed reason and worker name.
+local function activity(message)
+  local seq = "state=idle:app=rex-workers"
+  if message then
+    local encoded = rex.exec({ "base64" }, { stdin = message })
+    if not encoded or not encoded.ok then return end
+    seq = "state=blocked:kind=question:app=rex-workers:msg=" .. encoded.stdout:gsub("%s", "")
+  end
+  io.write("\27]7501;" .. seq .. "\27\\")
+  io.flush()
+end
+
 function ops.watch()
-  local tracked, ready = {}, false
+  local tracked, ready, published = {}, false, nil
   local function inspect(m, s)
     local now, opts = os.time(), m.watch
     local t = tracked[m.block_id] or { name = m.name, since = now, last_wait = now }
@@ -542,7 +597,7 @@ function ops.watch()
     local state = table.concat({s.state, s.kind or "", s.record or "", s.msg or "", result or ""}, "|")
     if result == "failed" then state = result end
     if t.state ~= state then
-      t.state, t.since, t.warned = state, now, nil
+      t.state, t.since, t.warned, t.sample_at = state, now, nil, nil
     end
     local reason
     if result == "failed" then reason = "worker failed"
@@ -553,10 +608,21 @@ function ops.watch()
         if not exists(m.out) and now - t.since >= opts.idle_timeout then reason = "idle without output" end
       elseif now - t.since >= opts.question_timeout then reason = "waiting for an answer" end
     elseif not result then
-      local progress = signature(s) .. (screen(m, 12) or "")
-      if t.progress ~= progress then
-        t.progress, t.changed, t.warned = progress, now, nil
-      elseif now - t.changed >= opts.stall_timeout then reason = "no visible progress" end
+      -- A fresh status is progress. Sample the screen occasionally for
+      -- quiet programs, including a final check at the stall deadline.
+      local sig = signature(s)
+      if sig ~= t.signature or not t.sample_at or now >= t.sample_at then
+        local lines = screen(m, 12)
+        if sig ~= t.signature or lines ~= t.lines or not t.sample_at then
+          t.signature, t.lines, t.changed, t.warned = sig, lines, now, nil
+        end
+        local interval = math.max(1, math.min(30, math.floor(opts.stall_timeout / 3)))
+        t.sample_at = now + interval
+        if now - t.changed < opts.stall_timeout then
+          t.sample_at = math.min(t.sample_at, t.changed + opts.stall_timeout)
+        end
+      end
+      if now - t.changed >= opts.stall_timeout then reason = "no visible progress" end
     end
     if reason and not t.warned then
       t.warned = true
@@ -565,29 +631,39 @@ function ops.watch()
     if not opts.detached then
       local id, stamp = (read_file(m.dir .. "/.waiting") or ""):match("^(%S+) (%d+)$")
       if id == m.block_id then t.last_wait = tonumber(stamp) end
-      if now - t.last_wait < opts.unattended_timeout then
+      if result or now - t.last_wait < opts.unattended_timeout then
         t.unattended = nil
       elseif not t.unattended and not result then
         t.unattended = true
         alert(m, "no active wait from the orchestrator")
       end
     end
+    t.issue = nil
+    if s.state ~= "blocked" and s.state ~= "error" then
+      t.issue = reason or (t.unattended and "no active wait from the orchestrator")
+    end
   end
 
   local function scan()
     if watch_block() ~= rex.block_id then rex.stop(0) return end
-    local active, any_open = {}, false
+    local active, any_open, message = {}, false, nil
     for _, m in ipairs(all_metas(RUN)) do
       if m.watch and not m.closed and m.block_id then
         local s = status(m)
         -- Keep the deduplication record for an externally closed terminal
         -- while other workers continue. A normal close already marked it closed.
         inspect(m, s)
+        local issue = tracked[m.block_id].issue
+        if issue and not message then message = m.name .. ": " .. issue end
         active[m.block_id] = true
         any_open = any_open or s.open
       end
     end
     for id in pairs(tracked) do if not active[id] then tracked[id] = nil end end
+    if message ~= published then
+      activity(message)
+      published = message
+    end
     if not any_open then rex.stop(0) return end
     if not ready then
       write_file(RUN .. "/.watchdog-ready", rex.block_id)
@@ -609,6 +685,9 @@ function ops.watch()
   rex.on("terminal.program_status_changed", changed)
   rex.on("terminal.program_status_removed", changed)
   rex.on("terminal.child_exited", changed)
+  rex.on("block_closed", function(ctx, ev)
+    if tracked[ev.block_id or ctx.block_id] then rex.after(0.25, scan) end
+  end)
   -- Reconcile late starts, closes and elapsed thresholds, even without events.
   rex.every(2, scan)
   scan()
@@ -617,11 +696,7 @@ end
 -- Undo a failed start: close what launch opened, and remove the worktree,
 -- its branch and the worker's directory if this start created them.
 local function undo_start(m, made_dir)
-  if m.layer_id then
-    rex.call("session.close_layer", { session_id = SID, layer_id = m.layer_id })
-  elseif m.window_id then
-    rex.call("session.close_window", { session_id = SID, window_id = m.window_id })
-  elseif m.block_id then
+  if m.block_id then
     rex.call("block.close", { session_id = SID, block_id = m.block_id })
   end
   local wt = m.worktree
@@ -675,7 +750,7 @@ function ops.start()
 
   local dir = RUN .. "/" .. name
   local m = {
-    name = name, cmd = cmd, cwd = cwd, dir = dir, out = dir .. "/out.md", turn = 1,
+    session_id = SID, name = name, cmd = cmd, cwd = cwd, dir = dir, out = dir .. "/out.md", turn = 1,
     watch = watch_options(),
     started_at = os.date("!%Y-%m-%dT%H:%M:%SZ"), placement = placement, window_close = window_close,
   }
@@ -859,12 +934,33 @@ function ops.wait()
   end
 end
 
--- Keys for reply keys=, by name. Anything else is sent as typed.
+-- Rex encodes key events according to the live terminal's keyboard mode.
 local KEYS = {
-  enter = "\r", ["return"] = "\r", esc = "\27", escape = "\27", tab = "\t",
-  space = " ", backspace = "\127", up = "\27[A", down = "\27[B",
-  right = "\27[C", left = "\27[D", ["ctrl-c"] = "\3",
+  enter = "enter", ["return"] = "enter", esc = "escape", escape = "escape",
+  tab = "tab", space = "space", backspace = "backspace", up = "arrow_up",
+  down = "arrow_down", right = "arrow_right", left = "arrow_left", ["ctrl-c"] = "key_c",
 }
+
+local function input(m, kind, payload)
+  local _, err = rex.call("block.event", {
+    session_id = SID, block_id = m.block_id, event = { type = kind, payload = payload },
+  })
+  if err then fail("input failed, inspect the terminal before retrying: " .. tostring(err)) end
+end
+
+local function press(m, k)
+  local name = KEYS[k:lower()]
+  local mods, text
+  if name == "key_c" then mods = "ctrl"
+  elseif name == "space" then text = " "
+  elseif not name then
+    name, text = "unidentified", k
+    if k:match("^%a$") then name = "key_" .. k:lower()
+    elseif k:match("^%d$") then name = "digit_" .. k end
+  end
+  input(m, "key", { key = name, action = "press", mods = mods, text = text })
+  input(m, "key", { key = name, action = "release", mods = mods })
+end
 
 -- The worker named in name=, which must still be open.
 local function worker_arg(op)
@@ -884,36 +980,44 @@ function ops.reply()
   if text == "" then text = nil end
   local keys = list_arg(A.keys)
   if not text and #keys == 0 then fail("reply needs text=, text_file= or keys=") end
-  -- The status this reply answers, so wait doesn't report it again before
-  -- the agent updates its record.
-  m.replied = signature(status(m))
-  save_meta(m)
-
-  local function write(data)
-    local _, err = tcall(m, "write", { data = data })
-    if err then fail("write: " .. tostring(err)) end
+  local s = status(m)
+  if not s.open or s.exit_code ~= nil then fail("worker has exited") end
+  local answered = signature(s)
+  if A.expected then
+    if A.expected ~= token(m, s) then fail("worker changed; inspect it before replying") end
+  elseif (m.reported or s.state ~= "starting") and m.reported ~= answered then
+    fail("no current wait result; copy expected= from list or resume before replying")
+  end
+  if s.state ~= "starting" and m.replied == answered then
+    fail("already replied to this status; inspect the worker")
   end
 
-  -- Typed text starts a new turn, which writes a new out.md; keep the last
-  -- one as out.<turn>.md. Keys only answer a prompt within the turn.
   local previous
   if text then
+    -- A program can react to paste before Enter. Archive the previous
+    -- turn first, and restore it on failure unless new output arrived.
     if exists(m.out) then
       previous = m.dir .. "/out." .. (m.turn or 1) .. ".md"
-      os.rename(m.out, previous)
+      assert(os.rename(m.out, previous))
+    end
+    local ok, err = pcall(input, m, "paste", { text = text })
+    if not ok then
+      if previous and not exists(m.out) then assert(os.rename(previous, m.out)) end
+      fail(err)
+    end
+    if previous then
       m.turn = (m.turn or 1) + 1
       save_meta(m)
     end
-    -- Several lines go as one bracketed paste, so the agent takes them as one
-    -- message. Enter goes as a separate write, so it isn't part of the paste.
-    write(text:find("\n") and ("\27[200~" .. text .. "\27[201~") or text)
     rex.sleep(0.3)
-    write("\r")
+    press(m, "enter")
   end
   for i, k in ipairs(keys) do
     if i > 1 or text then rex.sleep(0.15) end
-    write(KEYS[k:lower()] or k)
+    press(m, k)
   end
+  m.replied = answered
+  save_meta(m)
   emit({ name = m.name, sent = { text = text, keys = (#keys > 0) and array(keys) or nil },
     previous_out = previous })
 end
@@ -927,7 +1031,10 @@ function ops.close()
       if named then kept[#kept + 1] = { name = m.name, reason = "already closed" } end
     else
       local s = status(m)
-      if (s.state == "working" or s.state == "starting") and not force then
+      local active = not force and active_descendant(m)
+      if active then
+        kept[#kept + 1] = { name = m.name, reason = "active descendant: " .. active }
+      elseif (s.state == "working" or s.state == "starting") and not force then
         kept[#kept + 1] = { name = m.name, state = s.state, reason = "working; pass force=true to close it" }
       else
         close_worker(m, closed)
@@ -937,35 +1044,35 @@ function ops.close()
   emit({ run = RUN, closed = closed, kept = kept })
 end
 
--- Show restores a floating worker's pane, or switches to a windows worker's
--- tab; hide minimizes the floating pane again. Neither moves focus.
-local function set_layer(m, state)
-  local _, err = rex.call("session.set_layer_state", { session_id = SID, layer_id = m.layer_id, state = state })
-  if err then fail("set_layer_state: " .. tostring(err)) end
-  emit({ name = m.name, block_id = m.block_id, layer_id = m.layer_id, shown = state == "normal" })
-end
-
-function ops.show()
-  local m = worker_arg("show")
-  if m.placement == "floating" then return set_layer(m, "normal") end
-  if m.placement ~= "windows" then fail("worker " .. m.name .. " has no tab or floating pane to show") end
-  local _, err = rex.call("session.focus_window", { session_id = SID, window_id = m.window_id })
-  if err then fail("focus_window: " .. tostring(err)) end
-  emit({ name = m.name, block_id = m.block_id, window_id = m.window_id, shown = true })
-end
-
-function ops.hide()
-  local m = worker_arg("hide")
-  if m.placement ~= "floating" then
-    fail("worker " .. m.name .. " runs in its own tab (placement=windows), so there is nothing to hide; switch tabs instead")
+-- Follow the live block even after a user moves it to another tab or layer.
+-- Do not raise, minimize or focus a stale launch-time container.
+local function present(op)
+  local m = worker_arg(op)
+  local window, layer = locate(m.block_id)
+  if not window then fail("worker is detached or no longer in this session") end
+  local show = op == "show"
+  if layer.kind == "floating" then
+    if not show and #layer.blocks > 1 then fail("refusing to hide other panes in this layer") end
+    local _, err = rex.call("session.set_layer_state", {
+      session_id = SID, layer_id = layer.layer_id, state = show and "normal" or "minimized",
+      focus = false, raise = show,
+    })
+    if err then fail("set_layer_state: " .. tostring(err)) end
+  elseif show then
+    local _, err = rex.call("session.focus_block", { session_id = SID, block_id = m.block_id })
+    if err then fail("focus_block: " .. tostring(err)) end
+  else
+    fail("worker is tiled; only floating panes can be hidden")
   end
-  set_layer(m, "minimized")
+  emit({ name = m.name, block_id = m.block_id, window_id = window,
+    layer_id = layer.kind == "floating" and layer.layer_id or nil, shown = show })
 end
+
+function ops.show() present("show") end
+function ops.hide() present("hide") end
 
 function ops.list()
-  local placed = {}
-  local blocks = rex.call("session.list_blocks", { session_id = SID })
-  for _, b in ipairs((blocks and blocks.blocks) or {}) do placed[b.block_id] = b.placement == "placed" end
+  local snapshot = view()
   local everything = truthy(A.all)
   local watcher = watch_block()
   local out = array()
@@ -973,24 +1080,28 @@ function ops.list()
     if everything or not m.closed then
       local s = status(m)
       local r = report(m, s, result_of(m, s))
-      -- Whether the user can see the terminal: placed in a window, and for a
-      -- floating pane, not minimized.
-      local shown = s.open and m.block_id ~= nil and placed[m.block_id] == true
-      if shown and m.placement == "floating" then
-        local _, layer = locate(m.block_id)
-        shown = layer ~= nil and layer.state ~= "minimized"
-      end
+      local window, layer = locate(m.block_id, snapshot)
+      local floating = layer and layer.kind == "floating"
       r.monitored = m.watch ~= nil and not m.closed
-      r.placement, r.window_id, r.layer_id = m.placement, m.window_id, m.layer_id
-      r.left_open, r.open, r.shown = m.left_open, s.open, shown
+      r.placement = floating and "floating" or window and "windows" or s.open and "detached" or nil
+      r.window_id, r.layer_id = window, floating and layer.layer_id or nil
+      r.shown = s.open and layer ~= nil and layer.state ~= "minimized"
+      r.left_open, r.open = m.left_open, s.open
       r.cmd, r.cwd, r.turn, r.worktree = m.cmd, m.cwd, m.turn, m.worktree
       out[#out + 1] = r
     end
   end
   if watcher ~= read_file(RUN .. "/.watchdog-ready") then watcher = nil end
+  if A.op == "resume" and not watcher then
+    for _, w in ipairs(out) do
+      if w.monitored and w.open then watcher = ensure_watch() break end
+    end
+  end
   emit({ run = RUN, session_id = SID, workers = out, watchdog_block = watcher })
 end
 
-local op = str(A.op) or fail("pass op=start|wait|reply|show|hide|close|list|watchdog")
-local fn = ops[op] or fail("unknown op " .. op .. "; use start, wait, reply, show, hide, close or list")
+ops.resume = ops.list
+
+local op = str(A.op) or fail("pass op=start|wait|reply|show|hide|close|list|resume|watchdog")
+local fn = ops[op] or fail("unknown op " .. op .. "; use start, wait, reply, show, hide, close, list, resume or watchdog")
 fn()
