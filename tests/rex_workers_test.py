@@ -27,7 +27,7 @@ class WorkerWaitTest(unittest.TestCase):
         sid = session["session_id"]
         self.addCleanup(subprocess.check_call, [*self.rex, "kill", sid], env=self.env, timeout=10)
         bid = session["initial_windows"][0]["block_ids"][0]
-        self.sid = sid
+        self.sid, self.bid = sid, bid
         self.command = [*self.rex, "do", "-s", sid, "-b", bid, str(SCRIPT), f"run={self.run_dir}"]
 
     def worker(self, op, *args, code=0):
@@ -94,6 +94,114 @@ class WorkerWaitTest(unittest.TestCase):
         self.assertEqual(listed["prompt"]["result"], "attention")
         partial = self.worker("wait", "all=true", "timeout=1", code=4)
         self.assertTrue(partial["timed_out"])
+
+    def reject(self, op, *args):
+        result = subprocess.run(
+            [*self.command, f"op={op}", *args], capture_output=True, text=True, env=self.env, timeout=10,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        return result.stderr
+
+    def api(self, method, **args):
+        return json.loads(subprocess.check_output(
+            [*self.rex, "api", "call", "-s", self.sid, method, json.dumps(args)],
+            env=self.env, text=True, timeout=5,
+        ))
+
+    def test_direct_input_supersedes_pending_reply(self):
+        prompt = r"""printf '\033]7501;state=blocked:kind=question:app=test\033\\'
+read answer
+printf '\033]7501;state=blocked:kind=permission:app=test\033\\'
+read choice
+echo "$answer $choice" > "$REX_WORKER_OUT" """
+        worker = self.start("review", prompt)
+        first = self.worker("wait", "timeout=5", code=4)["workers"][0]
+        self.api("block.event", block_id=worker["block_id"], event={"type": "paste", "payload": {"text": "human"}})
+        self.api("block.event", block_id=worker["block_id"],
+                 event={"type": "key", "payload": {"key": "enter", "action": "press"}})
+        self.eventually(lambda: self.worker("list")["workers"][0], lambda w: w["kind"] == "permission")
+        self.assertIn("changed", self.reject("reply", "name=review", "text=stale", "expected=" + first["expected"]))
+        self.assertIn("current wait", self.reject("reply", "name=review", "keys=y,enter"))
+        current = self.worker("wait", "timeout=5", code=4)["workers"][0]
+        self.worker("reply", "name=review", "keys=n,enter", "expected=" + current["expected"])
+        self.worker("wait", "timeout=5")
+        self.assertEqual(Path(worker["out"]).read_text().strip(), "human n")
+
+    def test_native_paste_and_keys(self):
+        cmd = r"""stty raw -echo
+printf '\033[?2004h\033]7501;state=blocked:kind=question:app=test\033\\'
+dd bs=1 count=19 of="$REX_WORKER_OUT.partial" 2>/dev/null
+mv "$REX_WORKER_OUT.partial" "$REX_WORKER_OUT" """
+        worker = self.start("paste", cmd)
+        self.worker("wait", "timeout=5", code=4)
+        self.worker("reply", "name=paste", "text=a\nb", "keys=down")
+        self.worker("wait", "timeout=5")
+        self.assertEqual(Path(worker["out"]).read_bytes(), b"\x1b[200~a\nb\x1b[201~\r\x1b[B")
+
+    def test_prior_output_retained_when_paste_triggers_result(self):
+        worker = self.start("turn", r"""stty raw -echo
+echo previous > "$REX_WORKER_OUT"
+printf '\033]7501;state=done:app=test\033\\'
+dd bs=1 count=3 of="$REX_WORKER_OUT.new" 2>/dev/null
+mv "$REX_WORKER_OUT.new" "$REX_WORKER_OUT"
+read answer""")
+        self.worker("wait", "timeout=5")
+        sent = self.worker("reply", "name=turn", "text=new")
+        self.assertEqual(Path(sent["previous_out"]).read_text().strip(), "previous")
+        self.assertEqual(Path(worker["out"]).read_text(), "new")
+
+    def test_user_moved_worker(self):
+        worker = self.start("moved", "sleep 60", "placement=windows")
+        block = worker["block_id"]
+        self.api("session.move_block", block_id=block, anchor_block_id=self.bid,
+                 direction="horizontal", side="after")
+        layer = self.api("session.float_block", block_id=block, bounds=[0.1, 0.1, 0.8, 0.8])
+        self.worker("hide", "name=moved")
+        current = self.worker("list")["workers"][0]
+        self.assertEqual(current["placement"], "floating")
+        self.assertEqual(current["layer_id"], layer["layer_id"])
+        self.assertFalse(current["shown"])
+        self.assertTrue(self.worker("show", "name=moved")["shown"])
+        self.api("session.detach_block", block_id=block)
+        self.assertEqual(self.worker("list")["workers"][0]["placement"], "detached")
+        self.assertIn("detached", self.reject("show", "name=moved"))
+        self.worker("close", "force=true")
+        self.assertIn(self.bid, [b["block_id"] for b in self.api("session.list_blocks")["blocks"]])
+
+    def test_resume_preserves_prompt_and_restarts_only_watcher(self):
+        prompt = r"printf '\033]7501;state=blocked:kind=question:app=test\033\\'; read answer"
+        worker = self.start("question", prompt)
+        previous = self.worker("wait", "timeout=5", code=4)["workers"][0]
+        self.api("block.close", block_id=worker["watchdog_block"])
+        recovered = self.worker("resume")
+        self.assertNotEqual(worker["watchdog_block"], recovered["watchdog_block"])
+        self.assertEqual(self.worker("resume")["watchdog_block"], recovered["watchdog_block"])
+        self.assertEqual(recovered["workers"][0]["expected"], previous["expected"])
+        self.assertEqual(recovered["workers"][0]["block_id"], worker["block_id"])
+        self.assertEqual(recovered["workers"][0]["result"], "attention")
+
+    def test_active_child_survives_parent_cleanup(self):
+        parent = self.start("parent", 'echo done > "$REX_WORKER_OUT"')
+        self.command[-1] = f"run={parent['dir']}/run"
+        self.start("child", "sleep 60")
+        self.command[-1] = f"run={self.run_dir}"
+        self.assertIn("child", self.worker("close")["kept"][0]["reason"])
+        self.assertEqual([w["name"] for w in self.worker("close", "force=true")["closed"]],
+                         ["child", "parent"])
+
+    def test_watchdog_activity_clears_after_progress(self):
+        worker = self.start("quiet", 'read answer; echo done > "$REX_WORKER_OUT"', "stall_timeout=2")
+
+        def activity():
+            records = self.api("com.superlogical.terminal.program_status",
+                               block_id=worker["watchdog_block"], args={}).get("records") or []
+            return records[0] if records else {}
+
+        record = self.eventually(activity, lambda r: r.get("state") == "blocked")
+        self.assertEqual(record["app"], "rex-workers")
+        self.assertIn("quiet: no visible progress", record["msg"])
+        self.worker("reply", "name=quiet", "text=continue")
+        self.eventually(activity, lambda r: r.get("state") == "idle")
 
     def test_failure_keeps_priority(self):
         self.start("slow", "sleep 60")
