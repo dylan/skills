@@ -23,10 +23,10 @@ A public marketplace of Claude Code plugins, named `dylan`. Users install a plug
 
 ## Local development
 
-- Run `make status` to see skill names and link state. Use skill names from the marketplace, such as `deepen` and `prove`, even when they share a plugin.
+- Run `make status` to see each skill’s state in `~/.agents/skills` and Claude Code’s skills folder (`$CLAUDE_CONFIG_DIR/skills` or `~/.claude/skills`). Use skill names from the marketplace, such as `deepen` and `prove`, even when they share a plugin.
 - Run `make validate rex-workers` for a focused check or `make validate` for all skills, link tests and marketplace validation.
 - For changes to Rex Workers, run `python3 tests/rex_workers_test.py` with a running Rex server. The tests use disposable sessions and shell workers, including a simulated permission prompt.
-- `make link rex-workers` and `make unlink rex-workers` change the user's shared installation. Pass multiple names to change a subset. Omitting names affects every skill. See [Develop skills locally](README.md#develop-skills-locally) for backup and restore behavior.
+- `make link rex-workers` and `make unlink rex-workers` manage entries in both folders. Pass multiple names to change a subset. Omitting names affects every skill. See [Develop skills locally](README.md#develop-skills-locally) for backup and restore behavior.
 
 ## Gotchas
 
