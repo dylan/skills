@@ -12,16 +12,16 @@ Make the task deeper without making it bigger. The skill produces a better promp
 
 Each part of the method closes a gap between an amateur request and professional work.
 
-- Depth, not breadth. The rewrite keeps the original goal and scope and adds no deliverables. It changes how the work is done and what counts as done.
-- Diagnosis first. The user sees the four answers before the rewrite, and the rewrite asks only for what those answers justify.
-- A named professional. Asking what a top practitioner would do brings in the steps they take for granted, which the user didn't know to ask for.
-- Raw material. Summaries, articles and earlier answers carry someone else's framing and errors. Starting upstream lets the work find what the summary dropped.
+- Depth, not breadth. The rewrite keeps the goal and scope and adds no deliverables; it changes how the work is done and what counts as done.
+- Diagnosis first. The four answers show the user where the rewrite's target and method came from.
+- A named professional. A top practitioner sees room to aim higher and knows the steps the user didn't think to ask for.
+- Raw material. Digests carry someone else's framing and errors. Starting upstream finds what they dropped.
 - Named methods and tools. A method with a name can be run, checked and repeated; "analyze it carefully" can't.
-- An outside check. The model grading its own work proves nothing, and neither does the user eyeballing it. Only a check that can disagree with both of them turns an opinion into a result.
+- An outside check. Fast, independent feedback lets the agent see what worked, adjust and try again without waiting for the user to inspect each attempt.
 
 ## Input
 
-The prompt to deepen is the skill's argument. With no argument, use the task the user most recently asked for in this conversation; if there is none, ask for one. Don't start the task.
+The prompt to deepen is the skill's argument. With no argument, deepen the most recent rewritten prompt in this conversation, such as one narrow produced, and leave out what it deferred. If there is none, use the task the user most recently asked for. If it's unclear which prompt to deepen, ask. Don't start the task.
 
 ## Step 1: Name the field and the professional
 
@@ -29,36 +29,36 @@ Pick the narrowest field whose standards will judge the result, and name the pra
 
 ## Step 2: Answer the four questions
 
-Make every answer concrete enough to act on tomorrow by naming the sources, files, techniques, tools and numbers.
+Make every answer concrete enough to act on now. Name the sources, files, techniques and tools the professional would use. Give numbers when they help set a target or judge the result.
 
-1. **What would they do that the prompt doesn't ask for?** Look for the step a professional treats as routine and an amateur skips: defining the question before answering it, checking the base rate, deciding how to measure success, finding prior work, ruling out the boring explanation first. The step must serve the same goal; a new deliverable adds breadth, not depth.
+1. **What would they do that the prompt doesn't ask for?** Name the target they'd set for the same goal, one that sounds unreasonable but is within reach. A performance engineer might aim to load a page in 200 ms when the prompt asks for five seconds. Look for a routine step the prompt skips, such as checking the base rate or ruling out the simplest explanation. If the prompt already includes the professional's routine steps, say so and keep its method rather than inventing an extra step.
 
-2. **What raw material would they start from?** Go upstream of what someone has already digested: the dataset behind the chart, the filing behind the news story, the source code behind the docs, the transcript behind the summary, the user's own logs instead of a blog post about the topic. Name the source and where to get it. If it can't be reached from here, say so and name the closest source that can.
+2. **What raw material would they start from?** Go upstream of what someone has already digested: look for the dataset behind the chart, the filing behind the news story, the source code behind the docs or the transcript behind the summary. Name the source and where to get it. If it's out of reach, name any close substitute you can use. When you lack a source or a number, put the assumption you're working from in the rewrite.
 
 3. **What methods and tools would they use?** Name the technique, instrument, library, standard or procedure: "a Kaplan-Meier curve with R's `survival` package", "`git bisect` with a scripted repro", "a five-whys pass on the incident timeline". "Research it", "analyze the data" and "follow best practices" don't count.
 
-4. **What, other than the model or the user, would show the result is right?** Name a check that can fail: a test suite, a measurement, a reproduced number, a known-answer case, a published standard, a prediction that comes true, a real user's behavior, a second independent source. Self-review, "looks correct" and another model's opinion don't count. State the pass condition.
+4. **What outside the model and the user would show whether the work is on track?** Prefer a tool or test the agent can run itself for quick feedback. Say what result would tell it to keep going or change course. Self-review, "looks correct" and another model's opinion don't count. Choose a check that can catch the work's likely mistake. A test that repeats the code's wrong assumption will miss it. When the task explores a hunch or builds the thing that tests a hypothesis, the experiment is the check. A quick result that says to pursue the idea or drop it is a full answer. Name the check here. Running it is prove's job.
 
 ## Step 3: Rewrite the prompt
 
-Write a prompt that asks for exactly what the four answers describe. It keeps the original goal, scope, constraints and voice, and it says:
+Write a prompt the user can start now. Sharpen the user's direction and keep their goal, scope, constraints and voice. If the user lacks information, state a working assumption so they can begin. Draw on the four answers.
 
-- what to start from (answer 2)
-- how to work, including the professional's extra step (answers 1 and 3)
-- what counts as done, as a pass/fail condition (answer 4)
+- Name the starting material (answer 2).
+- Set the target and describe how the professional would reach it (answers 1 and 3).
+- Say what result counts as success or settles whether to keep going (answer 4).
 
 Cut whatever the answers made obsolete. Keep the prompt as short as it can be; a paragraph or a short list is usually enough.
 
+Then compare the finished rewrite with the original. Restore any goal, constraint or exclusion that dropped out, and remove any deliverable it added.
+
 ## Output
 
-Name the field and professional in one line. Then give the four answers, numbered, in two to four sentences each. Put the rewritten prompt in a fenced block so the user can copy it, and end with one line offering to run it. Don't run it until the user says to.
+Name the field and professional in one line. Then give the four answers, numbered, as briefly as the specifics allow. Put the rewritten prompt in a fenced block so the user can copy it, and end with one line offering to run it. Don't run it until the user says to.
 
-## Failure modes
+## Before you finish
 
-Before writing the rewrite, check the answers for these:
-
-- Generic answers, such as "consult experts", "use reliable sources" or "validate the results". Replace each with the specific step, source or check.
-- Scope creep: the rewrite asks for more things when it should ask for better work on the same thing.
-- A digest passed off as raw material. A review article, a Wikipedia page or a vendor's summary is still a digest.
-- A circular check: anything that comes down to the model's judgment or the user's approval.
-- Doing the task. The deliverable is the four answers and the rewritten prompt.
+- Replace generic advice like "validate the results" with the specific step, source or check.
+- Keep the higher target within the original deliverable.
+- Trace a digest back to its source, or call it a digest if that's what you have.
+- Ask whether the check could catch a mistake both the model and the user missed.
+- If the rewrite would start work later than the original prompt, it has failed. Replace the delay with an assumption the user can start from.
