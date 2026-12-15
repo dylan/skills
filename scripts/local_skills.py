@@ -47,6 +47,72 @@ def validate_selected(skills):
         subprocess.run(["claude", "plugin", "validate", str(folder), "--strict"], check=True)
 
 
+def agents_state(dest, slot, target, source, action):
+    if target:
+        if not dest.is_symlink() or dest.readlink() != target:
+            return "conflict (link changed)"
+        if action != "unlink" and target != source:
+            return "stale (run make unlink first)"
+        return "linked"
+    if slot.exists() or slot.is_symlink() or dest.is_symlink():
+        return "conflict (unmanaged link or backup)"
+    if dest.is_dir():
+        return "installed"
+    if dest.exists():
+        return "conflict (unexpected file)"
+    return "absent"
+
+
+def claude_state(entry, dest, source):
+    if entry == source:
+        return "linked"
+    if entry.is_symlink():
+        resolved = Path(os.path.realpath(entry))
+        if resolved == source or resolved == Path(os.path.realpath(dest)):
+            return "linked"
+        return "unmanaged link"
+    return "installed" if entry.exists() else "absent"
+
+
+def link_agents(dest, slot, source):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    slot.mkdir(parents=True)
+    record = slot / "target"
+    previous = slot / "original"
+    try:
+        record.write_text(str(source))
+        if dest.is_dir():
+            dest.rename(previous)
+        dest.symlink_to(source, target_is_directory=True)
+    except OSError:
+        if previous.exists():
+            previous.rename(dest)
+        record.unlink(missing_ok=True)
+        slot.rmdir()
+        raise
+    print(f"Linked {dest} -> {source}")
+
+
+def link_claude(entry, dest, slot, state):
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    previous = slot / "claude-original"
+    displaced = state != "absent"
+    if displaced:
+        shutil.move(str(entry), str(previous))
+    try:
+        entry.symlink_to(os.path.relpath(dest, entry.parent), target_is_directory=True)
+        try:
+            (slot / "claude-created").touch()
+        except OSError:
+            entry.unlink()
+            raise
+    except OSError:
+        if displaced:
+            shutil.move(str(previous), str(entry))
+        raise
+    print(f"Linked {entry} -> {dest}")
+
+
 def manage(action, selected):
     live = AGENTS / "skills"
     saved = AGENTS / "local-skill-backups"
@@ -74,60 +140,68 @@ def manage(action, selected):
     else:
         check_names(selected, skills.keys() | records.keys())
 
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
+    claude = (config / "skills").resolve()
+    shared_folder = claude == live.resolve()
     plans = []
     conflicts = []
     for name in sorted(skills.keys() | records.keys()):
         dest = live / name
         slot = saved / name
-        previous = slot / "original"
         target = records.get(name)
-        if target:
-            if not dest.is_symlink() or dest.readlink() != target:
-                state = "conflict (link changed)"
-            elif action != "unlink" and target != skills.get(name):
-                state = "stale (run make unlink first)"
-            else:
-                state = "linked"
-        elif slot.exists() or slot.is_symlink() or dest.is_symlink():
-            state = "conflict (unmanaged link or backup)"
-        elif dest.is_dir():
-            state = "installed"
-        elif dest.exists():
-            state = "conflict (unexpected file)"
-        else:
-            state = "absent"
-        print(f"{name}: {state}")
-        if state.startswith(("conflict", "stale")):
+        agents = agents_state(dest, slot, target, skills.get(name), action)
+        entry = claude / name
+        state = agents if shared_folder else claude_state(entry, dest, target or skills.get(name))
+        folder_record = slot / "claude-dir"
+        backup = slot / "claude-original"
+        owns_link = (
+            state == "linked" and (slot / "claude-created").is_file()
+            and entry.is_symlink() and entry.readlink() == Path(os.path.relpath(dest, claude))
+        )
+        recorded_folder = Path(folder_record.read_text()) if folder_record.exists() else None
+        if recorded_folder and recorded_folder != claude:
+            state = f"{state} (run with CLAUDE_CONFIG_DIR={recorded_folder.parent})"
             conflicts.append(name)
-        elif action == "unlink" or state != "linked":
-            plans.append((name, dest, slot, previous))
+        elif os.path.lexists(backup) and state != "absent" and not owns_link:
+            state = "conflict (Claude backup already exists)"
+            conflicts.append(name)
+        elif agents.startswith(("conflict", "stale")):
+            conflicts.append(name)
+        print(f"{name}: agents {agents}, claude {state}")
+        plans.append((name, slot, agents, state, owns_link))
 
     if action == "status":
         return
     if conflicts:
         raise ValueError("Resolve conflicts first: " + ", ".join(conflicts))
-    for name, dest, slot, previous in plans:
-        record = slot / "target"
+    for name, slot, agents, state, owns_link in plans:
+        dest = live / name
+        entry = claude / name
+        folder_record = slot / "claude-dir"
         if action == "link":
-            live.mkdir(parents=True, exist_ok=True)
-            slot.mkdir(parents=True)
-            try:
-                record.write_text(str(skills[name]))
-                if dest.is_dir():
-                    dest.rename(previous)
-                dest.symlink_to(skills[name], target_is_directory=True)
-            except OSError:
-                if previous.exists():
-                    previous.rename(dest)
-                record.unlink(missing_ok=True)
-                slot.rmdir()
-                raise
-            print(f"Linked {dest} -> {skills[name]}")
+            if agents != "linked":
+                link_agents(dest, slot, skills[name])
+            if not shared_folder and state != "linked":
+                if not folder_record.exists():
+                    folder_record.write_text(str(claude))
+                link_claude(entry, dest, slot, state)
         else:
+            if not shared_folder:
+                if owns_link:
+                    entry.unlink()
+                    print(f"Unlinked {entry}")
+                backup = slot / "claude-original"
+                if os.path.lexists(backup):
+                    entry.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(backup), str(entry))
+                    print(f"Restored {entry}")
             dest.unlink()
+            previous = slot / "original"
             if previous.exists():
                 previous.rename(dest)
-            record.unlink()
+            folder_record.unlink(missing_ok=True)
+            (slot / "claude-created").unlink(missing_ok=True)
+            (slot / "target").unlink()
             slot.rmdir()
             print(f"Restored {dest}" if dest.exists() else f"Unlinked {dest}")
 

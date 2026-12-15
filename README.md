@@ -21,7 +21,7 @@ The `skills` CLI installs skills only. A plugin's agents stay in the Claude Code
 
 ## Develop skills locally
 
-From this checkout, run `make link` with Python 3.9+ and Make. It reads the marketplace manifest and links each directory in `~/.agents/skills` to its source here. Agents that already use that directory or link to it see edits and branch changes. Restart a session if it cached the old instructions.
+From this checkout, run `make link` with Python 3.9+ and Make. It links each marketplace skill in `~/.agents/skills` to its source here. It also links Claude Code’s entry in `~/.claude/skills` to the agents entry. If you set `CLAUDE_CONFIG_DIR`, it uses `$CLAUDE_CONFIG_DIR/skills` for Claude Code. Restart a session if it cached the old instructions.
 
 Pass one or more skill names after any command. Omit names to operate on all skills. Unknown names stop the whole batch before any links change.
 
@@ -34,9 +34,9 @@ make unlink deepen prove
 
 Use skill names from `make status`, such as `deepen` and `prove` for the `rigor` plugin. Targeted validation checks only the named skills. Run `make validate` without names for the full test suite and marketplace checks.
 
-- `make status` shows which skills are linked, installed separately or missing.
-- `make link` saves existing copies under `~/.agents/local-skill-backups` before linking. Run it again after adding a skill to the manifest.
-- `make unlink` restores the saved copies and removes links for skills that had no previous installation. It leaves edits in this checkout intact.
+- `make status` shows the state of each skill in both folders.
+- `make link` saves existing copies and any Claude links it replaces separately under `~/.agents/local-skill-backups` before linking. Run it again after adding a skill to the manifest.
+- `make unlink` removes the links it created and restores saved entries. It preserves existing Claude links that already pointed to the skill and leaves edits in this checkout intact.
 - `make validate` runs the link tests and checks the marketplace and skill directories with the Claude Code CLI.
 
 Run `make unlink` before moving this checkout, switching to a branch that removes skills, or reinstalling with `npx skills`. The development commands leave the CLI lockfile and agent-specific configuration alone. If another tool replaces a managed link, check `make status` and preserve any edits before restoring the link.
