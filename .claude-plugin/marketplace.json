@@ -56,7 +56,7 @@
       "source": "./plugins/rex-workers",
       "skills": ["./skills/rex-workers"],
       "description": "Runs coding agents such as Claude Code, Codex and Copilot as interactive workers in Rex, in minimized floating panes or background tabs: start them from a brief, follow the status they report, answer their questions, collect their results, and close them when done.",
-      "version": "0.4.0",
+      "version": "0.5.0",
       "author": {
         "name": "Dylan"
       },

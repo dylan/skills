@@ -1,5 +1,11 @@
 # Changelog
 
+## rex-workers v0.5.0 — 2026-12-16
+
+- Keep successes and failures pending until the coordinator inspects them and calls `op=ack`. Normal cleanup now protects uncollected results and unanswered prompts.
+- Report pending workers across waits and recovery, and remind the coordinator about uncollected results after the supervision timeout.
+- Recheck output files during waits so a late `out.md` can resolve a previously reported question.
+
 ## rigor v1.1.0 — 2026-12-15
 
 - `/range` traces a task to its purpose and borrows methods from fields that face the same problem
