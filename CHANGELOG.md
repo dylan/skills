@@ -1,5 +1,11 @@
 # Changelog
 
+## rex-workers v0.6.0 — 2026-12-16
+
+- Keep tasks and follow-up separate from worker receipts. Recover open tasks across sessions, transfer ownership explicitly and inspect interrupted actions before retrying.
+- Track output revisions by SHA-256. Record intent before launching, replying or closing.
+- Rotate settled history automatically in a bounded local catalog. Use `op=runs` to see usage. This version requires Python 3.9+ with SQLite and `openssl`. Finish older runs with v0.5.
+
 ## rex-workers v0.5.0 — 2026-12-16
 
 - Keep successes and failures pending until the coordinator inspects them and calls `op=ack`. Normal cleanup now protects uncollected results and unanswered prompts.

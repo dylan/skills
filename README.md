@@ -125,7 +125,7 @@ Run coding agents such as Claude Code, Codex and Copilot in [Rex](https://www.su
 npx skills add dylan/skills --skill rex-workers    # any agent
 ```
 
-The skill needs a reachable Rex server, the `rex` CLI and each worker's agent on the PATH. It was tested with Rex 1.0.1 on macOS, with Claude Code, Codex and Copilot as workers.
+The skill needs a reachable Rex server, the `rex` CLI, Python 3.9+ with standard-library SQLite, `openssl` and each worker's agent on the PATH. It was tested with Rex 1.0.1 on macOS, with Claude Code, Codex and Copilot as workers.
 
 When you ask to run workers, the agent loads the installed `rex` skill (or reads `rex skill show`) and checks server access from the shell it will use. A shared process can inherit another pane's ID. If the intended session or pane is unclear, the agent asks you to choose before starting workers. A sandbox that blocks the Rex socket stops the run before any workers or worktrees are created. This works the same way for plugin and standalone installs and adds no startup hooks.
 
@@ -133,7 +133,9 @@ The `rex-workers` skill drives `rex-worker.lua`, a script it runs with `rex do`.
 
 The orchestrator supervises workers by default. It announces the launch, waits for the first worker that needs attention or finishes, and checks the results and handles cleanup. Ask the same agent or a new conversation to resume a run. It checks live terminals and results and restores missing monitoring without relaunching the workers. With `execution: detached`, you take over monitoring after launch. The watchdog keeps listening even if the orchestrator returns.
 
-The coordinator reads each result or investigates the failure, records any follow-up and acknowledges it with `op=ack`. Interrupted waits leave results available for another agent to recover. Normal cleanup protects uncollected results. Before reporting success the agent checks for outstanding work across all its batches.
+A task can outlive its worker. The coordinator can accept a result or record follow-up in the same acknowledgement. Open tasks survive terminal closure and session loss. A returning coordinator can find them with `op=runs` and `op=resume`. See [recovery and ownership](plugins/rex-workers/skills/rex-workers/SKILL.md#resume-a-run).
+
+The local SQLite catalog has a 32 MiB ceiling. [Completed history rotates automatically](plugins/rex-workers/skills/rex-workers/SKILL.md#local-state-and-retention) after at most 24 batches or 64 MiB. Unfinished work is protected. Capacity pressure pauses new launches. Copy deliverables out of worker directories before accepting them. Finish older v0.5 runs using the previous version.
 
 The first monitored worker starts one **Rex watchdog** per run in a detached terminal. It runs in the background without adding a visible tab or pane. It alerts on permissions, sign-in requests and failures, unanswered questions (30 seconds), idle workers without output (60 seconds), missing supervision or uncollected results (60 seconds) and unchanged status and screen output (10 minutes). Detached runs skip the missing supervision and collection reminders. An alert is a reason to check the pane. The watchdog never answers prompts or restarts the orchestrator.
 

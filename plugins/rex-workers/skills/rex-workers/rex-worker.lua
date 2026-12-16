@@ -64,10 +64,12 @@ local function read_file(path)
 end
 
 local function write_file(path, data)
-  local tmp = path .. ".tmp"
+  local r = rex.exec({ "mktemp", path .. ".XXXXXXXX" })
+  if not r or not r.ok then fail("cannot create temporary file for " .. path) end
+  local tmp = trim(r.stdout)
   local f = assert(io.open(tmp, "wb"))
-  f:write(data)
-  f:close()
+  assert(f:write(data))
+  assert(f:close())
   assert(os.rename(tmp, path))
 end
 
@@ -200,42 +202,122 @@ if A.session ~= nil then
 end
 if SID == nil then fail("no Rex session: run inside a Rex terminal or pass session=") end
 
-local RUN = A.run and abspath(A.run) or nil
-if not RUN then
-  local tmp = (os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "")
-  RUN = tmp .. "/rex-workers/" .. SID:gsub("^session:", "")
-end
-RUN = RUN:gsub("/+$", "")
-
--- A worker's meta from its directory, or nil.
-local function read_meta(dir)
-  local s = read_file(dir .. "/meta.json")
-  if not s then return nil end
-  local m = rex.json.decode(s)
-  if m.session_id and m.session_id ~= SID then fail("worker belongs to another Rex session") end
-  return m
-end
-
-local function load_meta(name, run_dir)
-  if not name:match("^[a-z0-9][a-z0-9-]*$") or #name > 32 then return nil end
-  return read_meta((run_dir or RUN) .. "/" .. name)
+local source = SCRIPT:match("^(.*)/")
+local model = dofile(source .. "/recovery.lua")
+local store = dofile(source .. "/registry.lua")
+local state_home = env("REX_WORKERS_STATE") or (env("XDG_STATE_HOME") or HOME .. "/.local/state") .. "/rex-workers"
+store.home, store.helper = state_home, source .. "/catalog.py"
+local RUN = (A.run and abspath(A.run) or state_home .. "/" .. SID:gsub("^session:", "")):gsub("/+$", "")
+local root, parent_id = RUN:match("^(.*)/attempts/%x+%-(A%d+)/run$")
+root = root or RUN
+local scope = parent_id and RUN or nil
+local epoch = tonumber(A.epoch or env("REX_WORKERS_EPOCH"))
+local project = abspath(str(A.cwd) or PWD)
+local owner = rex.block_id
+local db
+local function reload()
+  db = store.read(root) or fail("missing registry at " .. root)
 end
 
--- Every worker in a run directory, oldest first.
+local function parent_in(state)
+  if parent_id then
+    local m = model.find(state.attempts, parent_id)
+    if not m or m.dir .. "/run" ~= RUN then fail("missing parent attempt") end
+    return m
+  end
+end
+
+local function authorize(state)
+  model.authorize(state, owner, epoch, parent_in(state))
+end
+
+local function update(change, action)
+  local reserve = action == "start"
+  local function init(id)
+    if parent_id then fail("missing parent run") end
+    return model.new(id, project, owner)
+  end
+  local result
+  db, result = store.update(root, reserve and init or nil, function(state, next_id)
+    if db and db.id ~= state.id then fail("run changed, inspect again") end
+    if A.op ~= "claim" then authorize(state) end
+    if next_id and reserve and not A.task and not parent_id then
+      state.replaces, state.id, state.version = state.id, next_id, 0
+      state.tasks, state.attempts, state.project = {}, {}, project
+    end
+    return change(state)
+  end, action)
+  return result
+end
+
+-- Discovery never claims work. A session ID is a convenient default directory,
+-- but a resumed run can contain attempts from more than one Rex session.
+local function open_run()
+  if DEPTH > 0 and (RUN ~= env("REX_WORKERS_RUN") or not parent_id) then
+    fail("nested worker must use its inherited run")
+  end
+  if A.op == "runs" then
+    if parent_id then fail("use the root coordinator for discovery") end
+    local listing = store.runs()
+    listing.runs = array(listing.runs)
+    emit(listing)
+    return false
+  end
+  db = store.read(root)
+  local suffix = db and "/history-" .. db.id
+  if suffix and root:sub(-#suffix) == suffix then
+    if A.op ~= "list" and A.op ~= "resume" then fail("retained history is read-only") end
+    RUN = root:sub(1, -#suffix - 1)
+  end
+  if not A.run and A.op == "resume" and not db then
+    local runs, matching = store.runs().runs, {}
+    for _, item in ipairs(runs) do
+      if not item.done and item.project == project then matching[#matching + 1] = item.run end
+    end
+    if #matching ~= 1 then
+      emit({ candidates = array(runs), complete = false, message = "select an existing run= explicitly" })
+      return false
+    end
+    root, RUN = matching[1], matching[1]
+    reload()
+  end
+  if not db and A.op ~= "start" then
+    if A.op == "list" and not A.run then
+      emit({ run = RUN, workers = array(), pending = array(), open_tasks = array(), complete = false })
+      return false
+    end
+    fail("no registry at " .. root .. " (use op=runs or the original skill for pre-0.6 runs)")
+  end
+  if db and parent_id then parent_in(db) end
+  return true
+end
+
+local function load_meta(name, dir)
+  for i = #db.attempts, 1, -1 do
+    local m = db.attempts[i]
+    if m.scope == (dir or RUN) and m.name == name then return m end
+  end
+end
+
 local function all_metas(dir)
   local out = {}
-  if not is_dir(dir) then return out end
-  local r = run({ "ls", "-1", dir })
-  for entry in r.stdout:gmatch("[^\n]+") do
-    local m = load_meta(entry, dir)
-    if m then out[#out + 1] = m end
+  for _, m in ipairs(db.attempts) do
+    if m.scope == dir then out[#out + 1] = m end
   end
-  table.sort(out, function(a, b) return (a.started_at or "") < (b.started_at or "") end)
   return out
 end
 
-local function save_meta(m)
-  write_file(m.dir .. "/meta.json", encode(m) .. "\n")
+local function edit(observed, change)
+  return update(function(state)
+    local m = model.edit(state, observed)
+    change(m, state)
+    return m
+  end)
+end
+
+local function begin(m, intent)
+  return update(function(state) return model.begin(state, m, intent) end,
+    intent.kind == "reply" and "reply" or nil)
 end
 
 -- The workers an op acts on: those named in names= or name=, whatever their
@@ -258,7 +340,7 @@ end
 
 local function tcall(m, method, args)
   args = args or {}
-  args.session_id = SID
+  args.session_id = m.session_id or SID
   args.block_id = m.block_id
   return rex.block.call(TERMINAL, method, args)
 end
@@ -290,8 +372,16 @@ local function probe(m)
   local proc, err = tcall(m, "process")
   if not proc then
     -- A failed RPC alone is not proof that a worker has disappeared.
-    local r, list_err = rex.call("session.list_blocks", { session_id = SID })
-    if not r then fail("list_blocks: " .. tostring(list_err)) end
+    local sid = m.session_id or SID
+    local r, list_err = rex.call("session.list_blocks", { session_id = sid })
+    if not r then
+      local listing = rex.call("session.list", {})
+      if not listing then fail("list_blocks: " .. tostring(list_err)) end
+      for _, session in ipairs(listing.sessions or {}) do
+        if session.session_id == sid then fail("list_blocks: " .. tostring(list_err)) end
+      end
+      return nil
+    end
     for _, b in ipairs(r.blocks or {}) do
       if b.block_id == m.block_id then fail("process: " .. tostring(err)) end
     end
@@ -313,15 +403,39 @@ local function screen(m, n)
   return table.concat(lines, "\n", first)
 end
 
--- Where a worker stands now, from its terminal alone:
---   { state, kind, msg, app, updated_at, exit_code, open }
--- state is the worker's own record state, or "starting" before its first
--- report, "exited" when its program ended without leaving done or error, and
--- "closed" when its terminal is gone.
-local function status(m)
+-- A changed file is a different result even if the terminal never changes.
+-- Hash the same bytes we will archive. Polling never writes a snapshot.
+local function output(s, path)
+  local file = io.open(path, "rb")
+  if not file then s.out_exists = false return s end
+  local limit = 2 * 1024 * 1024
+  local bytes = file:read(limit + 1) or ""
+  file:close()
+  if #bytes > limit then
+    s.out_exists, s.oversize, s.msg = true, true, "result exceeds 2 MiB, inspect " .. path
+    return s
+  end
+  local hashed = run({ "openssl", "dgst", "-sha256" }, { stdin = bytes })
+  local hash = hashed.ok and trim(hashed.stdout):match("(%x+)$")
+  if not hash or #hash ~= 64 then fail("could not hash " .. path) end
+  s.out_exists, s.digest, s.bytes = true, hash, bytes
+  return s
+end
+
+-- Repeated deliveries only need one provisional copy. The storage helper
+-- checks the digest again and publishes immutable evidence at collection.
+local function offer(m, s)
+  if not s.bytes then return nil end
+  local path = m.dir .. "/offered.md"
+  write_file(path, s.bytes)
+  return path
+end
+
+local function status(m, live)
   if m.closed then return { state = "closed", open = false, out_exists = exists(m.out) } end
+  if not live and m.intent then return { state = "uncertain", open = false, msg = "inspect " .. m.intent.kind } end
   local p = probe(m)
-  if p == nil then return { state = "closed", open = false, out_exists = exists(m.out) } end
+  if not p then return output({ state = "closed", open = false }, m.out) end
   local rec = worker_record(m)
   local s = { open = true }
   if p.last_exit then s.exit_code = p.last_exit.exit_code end
@@ -334,88 +448,116 @@ local function status(m)
   elseif not s.state then
     s.state = "starting"
   end
-  -- Use one observation across classification, dispatch and acknowledgement.
-  s.out_exists = exists(m.out)
-  return s
+  return output(s, m.out)
 end
 
--- The terminal alone does not tell us when the worker publishes out.md.
-local function signature(s)
-  return table.concat({ s.state or "", s.kind or "", s.record or "", s.updated_at or "",
-    tostring(s.exit_code or "") }, "|")
-end
-
--- How the orchestrator should treat a status, or nil while the worker works.
---   finished:  done and out.md written, or exited 0 with out.md
---   attention: blocked, idle, or done without out.md (a plain-text question)
---   failed:    error, exited otherwise, done without out.md after the program
---              exited, or terminal closed
-local function result_of(s)
-  local out = s.out_exists
-  if s.state == "done" then
-    if out then return "finished" end
-    -- Nothing is left to reply to once the program has exited.
-    return s.exit_code ~= nil and "failed" or "attention"
-  end
-  if s.state == "blocked" or s.state == "idle" then return "attention" end
-  if s.state == "error" or s.state == "closed" then return "failed" end
-  if s.state == "exited" then return (s.exit_code == 0 and out) and "finished" or "failed" end
-  return nil
-end
-
--- Bind a reply to both the terminal and the observed turn, even if a
--- replacement worker has reused the name. No prompt text goes in the token.
-local function token(m, s)
-  return m.block_id .. "|" .. tostring(m.turn or 1) .. "|" .. signature(s)
-    .. (s.out_exists and "|out" or "|no-out")
-end
-
--- A wait may finish after its caller has gone away. Delivery and collection
--- have separate receipts so a late wait cannot overwrite an ack, reply or close.
-local function collected(m, s)
-  return read_file(m.dir .. "/.collected") == token(m, s)
-end
+local function token(m, s) return model.observe(m, s).token end
+local function collected(m, s) return model.observe(m, s).collected end
 
 local function report(m, s, res)
-  local id = m.closed and m.closed_token or token(m, s)
+  local observation = model.observe(m, s)
+  local id = observation.token
+  local receipt = observation.collected and m.receipt
   return {
     name = m.name, state = s.state, kind = s.kind, msg = s.msg, app = s.app,
+    task = m.task, attempt = m.id, session_id = m.session_id, operation = m.intent and m.intent.kind,
     exit_code = s.exit_code, result = m.closed_result or res or "working",
     expected = not m.closed and id or nil,
     reported = read_file(m.dir .. "/.reported") == id,
-    collected = read_file(m.dir .. "/.collected") == id,
+    collected = observation.collected, child = receipt and receipt.child or nil,
+    evidence = receipt and receipt.evidence or nil,
     closed = m.closed or false,
     out = m.out, out_exists = s.out_exists, block_id = m.block_id,
   }
 end
 
----------------------------------------------------------------------------
--- Ops
-
 local ops = {}
 
--- Only the coordinator can say that it read a result. Never infer this
--- from a wait, a listing, a heartbeat or a terminal closing on its own.
 function ops.ack()
   local name = str(A.name) or fail("ack needs name=")
   local m = load_meta(name) or fail("no worker named " .. name)
   if m.closed then fail("worker is closed") end
   local s = status(m)
-  local result = result_of(s)
+  local result = model.observe(m, s).result
   if not A.expected or A.expected ~= token(m, s) then
     fail("ack needs the current expected= from wait, list or resume")
   end
   if result ~= "finished" and result ~= "failed" then
     fail("ack only accepts a finished or failed result")
   end
-  if not collected(m, s) then write_file(m.dir .. "/.collected", A.expected) end
+  authorize(db)
+  local evidence = s.digest and (m.dir .. "/result-" .. s.digest .. ".md")
+  m = update(function(state)
+    local row = model.collect(state, m, A.expected, result, evidence, str(A.disposition), str(A.followup))
+    if evidence then state.capture = row.id end
+    return row
+  end)
   emit(report(m, s, result))
+end
+
+function ops.claim()
+  if parent_id or not A.run then fail("claim needs the root run= and epoch=") end
+  update(function(state) model.claim(state, owner, epoch, str(A.reason)) end)
+  emit({ run = RUN, owner = db.owner, epoch = db.epoch })
+end
+
+function ops.resolve()
+  local row = update(function(state)
+    return model.resolve(state, str(A.task), str(A.outcome) or "resolved", str(A.reason), scope)
+  end)
+  emit({ task = row, epoch = db.epoch })
+end
+
+-- An interruption may leave the external action applied with no confirmation.
+-- The coordinator supplies inspected evidence. Never replay a launch or input.
+function ops.reconcile()
+  local m = model.find(db.attempts, str(A.attempt)) or fail("reconcile needs attempt=")
+  if scope and scope ~= m.scope then fail("attempt outside this scope") end
+  local op = m.intent or fail("no outstanding operation")
+  if tonumber(A.rev) ~= m.rev then fail("reconcile needs the current rev=") end
+  local reason = str(A.reason)
+  if not reason or not reason:find("%S") then fail("reconcile needs reason=") end
+  local confirmed = A.action == "confirm"
+  if not confirmed and A.action ~= "absent" then fail("action must be confirm or absent") end
+  if op.kind == "start" and confirmed then
+    local id = str(A.block_id) or fail("inspect the launch and provide block_id=")
+    local res = rex.call("session.list_blocks", { session_id = m.session_id })
+    local found
+    for _, b in ipairs(res and res.blocks or {}) do
+      if b.block_id == id and b.label == m.name then found = true end
+    end
+    if not found then fail("cannot verify that worker in its session") end
+  elseif op.kind == "close" and not op.left_open then
+    local alive = probe(m) ~= nil
+    if alive == confirmed then fail("decision conflicts with live block state") end
+  end
+  local archived = exists(m.dir .. "/out." .. m.turn .. ".md")
+  local current = edit(m, function(row, state)
+    row.recovery = { reason = reason, operation = op.kind, action = A.action }
+    if op.kind == "start" then
+      if confirmed then
+        for _, other in ipairs(state.attempts) do
+          if other.block_id == A.block_id and not other.closed then fail("block already tracked") end
+        end
+        row.block_id = A.block_id
+      else
+        row.closed, row.closed_result = true, "failed"
+      end
+    elseif op.kind == "close" and confirmed then
+      model.finish(row, state)
+    elseif op.kind == "reply" then
+      if confirmed then row.replied = op.token end
+      if op.next_turn and archived then row.turn = op.next_turn end
+    end
+    row.intent = nil
+  end)
+  emit({ attempt = current.id, task = current.task, action = A.action, epoch = db.epoch })
 end
 
 -- The window that holds a block, and the floating layer it's in, or nil when
 -- the block isn't placed in this session.
-local function view()
-  local v, err = rex.call("session.view", { session_id = SID })
+local function view(sid)
+  local v, err = rex.call("session.view", { session_id = sid or SID })
   if not v then fail("session.view: " .. tostring(err)) end
   return v
 end
@@ -453,31 +595,33 @@ local function close_worker(m, closed, parent)
     if not c.closed then close_worker(c, closed, m.name) end
   end
   local s = status(m)
-  -- A user may have started another turn during the nested cleanup.
-  if not truthy(A.force) and not collected(m, s) then
-    fail("worker " .. m.name .. " changed during cleanup; inspect the run")
+  local force = truthy(A.force)
+  if not force and not collected(m, s) then
+    fail("worker " .. m.name .. " changed during cleanup, inspect the run")
   end
   local left_open = (m.window_close == "manual" and s.open) or nil
-  -- Closing the only block of a tab or floating layer closes it too, and
-  -- closing the block alone spares anything the user moved in beside it.
+  local observation = model.observe(m, s)
+  m = begin(m, { kind = "close", phase = "closing", force = force, left_open = left_open,
+    token = observation.token, result = observation.result or "working" })
+  if not force and token(m, status(m, true)) ~= observation.token then
+    edit(m, function(row) row.intent = nil end)
+    fail("worker changed before close, inspect the run")
+  end
   if not left_open and m.block_id and s.open then
-    local _, err = rex.call("block.close", { session_id = SID, block_id = m.block_id })
+    local _, err = rex.call("block.close", { session_id = m.session_id, block_id = m.block_id })
     if err then fail("close " .. m.name .. ": " .. tostring(err)) end
   end
-  m.closed_token, m.closed_result = token(m, s), result_of(s) or "working"
-  m.closed = true
-  m.left_open = left_open
-  save_meta(m)
+  edit(m, model.finish)
   closed[#closed + 1] = { name = m.name, state = s.state, parent = parent, left_open = left_open }
 end
 
 -- Run the agent's terminal in a background tab or a minimized floating pane.
--- Records each id on m as soon as it exists, so a failure can undo it.
+-- The saved intent survives a lost launch response.
 local function launch(m, layout)
   if m.placement == "windows" then
     -- A background tab labeled with the name; focus stays where it is.
     local w, err = rex.call("session.new_window", {
-      session_id = SID, focus = false, window_label = m.name, layout = layout,
+      session_id = SID, idempotency_key = m.intent.key, focus = false, window_label = m.name, layout = layout,
     })
     if w == nil or not w.window_id then fail("new_window: " .. tostring(err)) end
     m.window_id = w.window_id
@@ -487,7 +631,7 @@ local function launch(m, layout)
   -- A floating pane over the orchestrator's window, minimized at once to a
   -- chip; focus stays where it is.
   local l, err = rex.call("session.new_layer", {
-    session_id = SID, window_id = (locate(PANE)), focus = false,
+    session_id = SID, idempotency_key = m.intent.key, window_id = (locate(PANE)), focus = false,
     bounds = { 0.1, 0.1, 0.8, 0.8 }, layout = layout,
   })
   if l == nil or not l.layer_id then fail("new_layer: " .. tostring(err)) end
@@ -552,7 +696,7 @@ local function ensure_watch()
       options = {
         command = { "sh", "-c", 'exec rex --autostart=false do -s "$1" -b "$REX_BLOCK" "$2" op=watch "run=$3"',
                     "rex-watch", SID, SCRIPT, RUN },
-        cwd = HOME,
+        cwd = HOME, env = { REX_WORKERS_STATE = state_home },
       },
     })
     if not block or not block.block_id then fail("new_block: " .. tostring(err)) end
@@ -578,11 +722,11 @@ function ops.watchdog()
 end
 
 -- A separate lease per worker lets the watcher distinguish a long wait
--- from an orchestrator that returned or crashed. Never overwrite meta.json.
+-- from an orchestrator that returned or crashed. These files never change a task.
 local function heartbeat(targets)
   local interval
   for _, m in ipairs(targets) do
-    if m.watch and not m.watch.detached and not m.closed then
+    if m.watch and m.block_id and not m.watch.detached and not m.closed then
       interval = math.min(interval or 15, m.watch.unattended_timeout / 3)
       local f = io.open(m.dir .. "/.waiting", "w")
       if f then
@@ -628,7 +772,7 @@ function ops.watch()
     local now, opts = os.time(), m.watch
     local t = tracked[m.block_id] or { name = m.name, since = now, last_wait = now }
     tracked[m.block_id] = t
-    local result = result_of(s)
+    local result = model.observe(m, s).result
     local state = table.concat({s.state, s.kind or "", s.record or "", s.msg or "", result or ""}, "|")
     if result == "finished" or result == "failed" then
       if collected(m, s) then
@@ -655,7 +799,7 @@ function ops.watch()
     elseif not result then
       -- A fresh status is progress. Sample the screen occasionally for
       -- quiet programs, including a final check at the stall deadline.
-      local sig = signature(s)
+      local sig = model.observe(m, s).signature
       if sig ~= t.signature or not t.sample_at or now >= t.sample_at then
         local lines = screen(m, 12)
         if sig ~= t.signature or lines ~= t.lines or not t.sample_at then
@@ -690,6 +834,10 @@ function ops.watch()
   end
 
   local function scan()
+    local prior = db.id
+    db = store.read(root)
+    if not db then rex.stop(0) return end
+    if prior ~= db.id then tracked = {} end
     if watch_block() ~= rex.block_id then rex.stop(0) return end
     local active, any_open, message = {}, false, nil
     for _, m in ipairs(all_metas(RUN)) do
@@ -701,7 +849,7 @@ function ops.watch()
         local issue = tracked[m.block_id].issue
         if issue and not message then message = m.name .. ": " .. issue end
         active[m.block_id] = true
-        any_open = any_open or s.open
+        any_open = any_open or s.open or m.intent ~= nil
       end
     end
     for id in pairs(tracked) do if not active[id] then tracked[id] = nil end end
@@ -720,6 +868,7 @@ function ops.watch()
     local id = ev.block_id or ctx.block_id
     local t = tracked[id]
     if not t then return end
+    reload()
     local m = load_meta(t.name)
     if m and m.watch and not m.closed and m.block_id == id then
       local s = status(m)
@@ -736,20 +885,6 @@ function ops.watch()
   -- Reconcile late starts, closes and elapsed thresholds, even without events.
   rex.every(2, scan)
   scan()
-end
-
--- Undo a failed start: close what launch opened, and remove the worktree,
--- its branch and the worker's directory if this start created them.
-local function undo_start(m, made_dir)
-  if m.block_id then
-    rex.call("block.close", { session_id = SID, block_id = m.block_id })
-  end
-  local wt = m.worktree
-  if wt then
-    rex.exec({ "git", "-C", wt.repo, "worktree", "remove", "--force", wt.path })
-    rex.exec({ "git", "-C", wt.repo, "branch", "-D", wt.branch })
-  end
-  if made_dir then rex.exec({ "rm", "-rf", m.dir }) end
 end
 
 function ops.start()
@@ -781,11 +916,11 @@ function ops.start()
   end
 
   -- Refuse a name an open worker or another block in the session already uses.
-  local old = load_meta(name)
+  local old = db and load_meta(name)
   if old and not old.closed then
     fail("worker " .. name .. " is still tracked; resolve and close it first or pick another name")
   end
-  local blocks = rex.call("session.list_blocks", { session_id = SID })
+  local blocks = rex.call("session.list_blocks", { session_id = SID }) or fail("cannot inspect blocks")
   for _, b in ipairs((blocks and blocks.blocks) or {}) do
     if b.label == name then
       fail("a block labeled " .. name .. " already exists in this session"
@@ -793,38 +928,42 @@ function ops.start()
     end
   end
 
-  local dir = RUN .. "/" .. name
-  local m = {
-    session_id = SID, name = name, cmd = cmd, cwd = cwd, dir = dir, out = dir .. "/out.md", turn = 1,
+  local spec = {
+    session_id = SID, name = name, cmd = cmd, cwd = cwd, turn = 1,
     watch = watch_options(),
     started_at = os.date("!%Y-%m-%dT%H:%M:%SZ"), placement = placement, window_close = window_close,
   }
-  local brief = dir .. "/brief.md"
-  local made_dir = not is_dir(dir)
+  -- Optional git worktree, a sibling of the repository's top level.
+  if truthy(A.worktree) then
+    local top = run({ "git", "-C", cwd, "rev-parse", "--show-toplevel" })
+    if not top.ok then fail("worktree=true but " .. cwd .. " is not in a git repository") end
+    top = trim(top.stdout)
+    local prefix = trim(run({ "git", "-C", cwd, "rev-parse", "--show-prefix" }).stdout)
+    local path = top .. "-" .. name
+    if is_dir(path) then fail("worktree path already exists: " .. path) end
+    local branch = str(A.branch) or ("rex-workers/" .. name)
+    spec.worktree = { path = path, branch = branch, base = str(A.base), repo = top }
+    spec.cwd = (prefix ~= "") and (path .. "/" .. prefix:gsub("/$", "")) or path
+  end
 
+  local m = update(function(state)
+    return model.reserve(state, root, RUN, parent_in(state), spec, brief_text, str(A.task))
+  end, "start")
+  local dir, brief = m.dir, m.dir .. "/brief.md"
   local ok, err = pcall(function()
-    -- Optional git worktree, a sibling of the repository's top level.
-    if truthy(A.worktree) then
-      local top = run({ "git", "-C", cwd, "rev-parse", "--show-toplevel" })
-      if not top.ok then fail("worktree=true but " .. cwd .. " is not in a git repository") end
-      top = trim(top.stdout)
-      local prefix = trim(run({ "git", "-C", cwd, "rev-parse", "--show-prefix" }).stdout)
-      local path = top .. "-" .. name
-      if is_dir(path) then fail("worktree path already exists: " .. path) end
-      local branch = str(A.branch) or ("rex-workers/" .. name)
-      local argv = { "git", "-C", cwd, "worktree", "add", path, "-b", branch }
-      if A.base then argv[#argv + 1] = str(A.base) end
-      local r = run(argv)
-      if not r.ok then fail("git worktree add failed: " .. trim(r.stderr)) end
-      m.worktree = { path = path, branch = branch, base = str(A.base), repo = top }
-      m.cwd = (prefix ~= "") and (path .. "/" .. prefix:gsub("/$", "")) or path
-    end
-
-    run({ "mkdir", "-p", dir })
-    run({ "sh", "-c", 'rm -f "$1"/out*.md', "rex-worker", dir })
-    -- Spell out the result path, so a worker can read it without a shell.
+    local made = run({ "sh", "-c", 'umask 077 && mkdir -p "$1/run"', "rex-workers", dir })
+    if not made.ok then fail("cannot create " .. dir) end
     write_file(brief, (brief_text:gsub("%${?REX_WORKER_OUT}?", function() return m.out end)))
 
+    local wt = m.worktree
+    if wt then
+      m = edit(m, function(row) row.intent.phase = "worktree" end)
+      local argv = { "git", "-C", cwd, "worktree", "add", wt.path, "-b", wt.branch }
+      if wt.base then argv[#argv + 1] = wt.base end
+      local added = run(argv)
+      if not added.ok then fail("worktree add failed: " .. trim(added.stderr)) end
+    end
+    m = edit(m, function(row) row.intent.phase = "launch" end)
     -- The agent runs through the user's login shell, which sets PATH, and its
     -- command line is parsed by sh. Rex adds its own REX_* variables.
     local options = {
@@ -832,17 +971,21 @@ function ops.start()
       env = {
         REX_WORKER_BRIEF = brief, REX_WORKER_OUT = m.out,
         REX_WORKERS_SESSION = SID, REX_WORKERS_RUN = dir .. "/run",
+        REX_WORKERS_EPOCH = tostring(db.epoch), REX_WORKERS_STATE = state_home,
         REX_WORKERS_DEPTH = tostring(DEPTH + 1), REX_WORKERS_SCRIPT = SCRIPT,
         REX_WORKERS_PANE = PANE or false,
         REX_WORKERS_PLACEMENT = placement, REX_WORKERS_WINDOW_CLOSE = window_close,
       },
     }
     launch(m, { block = { flavor = SHELL_FLAVOR, label = name, options = options } })
-    save_meta(m)
+    if not m.block_id then fail("missing launch block") end
+    m = edit(m, function(row)
+      row.block_id, row.layer_id, row.window_id = m.block_id, m.layer_id, m.window_id
+      row.intent = nil
+    end)
   end)
   if not ok then
-    undo_start(m, made_dir)
-    fail(err)
+    fail("inspect " .. m.id .. " with op=resume run=" .. root .. " before retrying: " .. tostring(err))
   end
 
   local watcher, warning
@@ -852,6 +995,7 @@ function ops.start()
   end
   emit({
     watchdog_block = watcher, watchdog_error = warning,
+    attempt = m.id, task = m.task, epoch = db.epoch, run_id = db.id,
     name = name, block_id = m.block_id, window_id = m.window_id, layer_id = m.layer_id,
     placement = placement, window_close = window_close, cwd = m.cwd,
     brief = brief, out = m.out, dir = dir, run = RUN, worktree = m.worktree,
@@ -872,20 +1016,21 @@ function ops.wait()
 
   local idle, blocks = {}, {}
   local finished, settling, queued = false, false, false
-  for _, m in ipairs(targets) do blocks[m.block_id] = true end
+  for _, m in ipairs(targets) do if m.block_id then blocks[m.block_id] = true end end
 
   -- Recheck after the screen settles, including the file. Done can precede
   -- out.md and the user can answer a prompt before we deliver the snapshot.
   local check
   local function snapshot(settled, deadline)
+    reload()
     local observations, active, ready = {}, 0, 0
     for _, initial in ipairs(targets) do
-      local m = read_meta(initial.dir)
-      if not m or m.block_id ~= initial.block_id then
+      local m = load_meta(initial.name)
+      if not m or m.dir ~= initial.dir then
         fail("worker " .. initial.name .. " replaced while waiting; inspect the run")
       end
       local s = status(m)
-      local res = result_of(s)
+      local res = model.observe(m, s).result
       if s.state == "idle" then
         if not idle[m.name] then
           local timer = {}
@@ -935,6 +1080,7 @@ function ops.wait()
         end
       end
       local r = report(m, s, res)
+      if res == "finished" or res == "failed" then r.evidence = r.evidence or offer(m, s) end
       if s.open then r.screen = screen(m, 40) end
       out[#out + 1] = r
     end
@@ -979,7 +1125,7 @@ local KEYS = {
 
 local function input(m, kind, payload)
   local _, err = rex.call("block.event", {
-    session_id = SID, block_id = m.block_id, event = { type = kind, payload = payload },
+    session_id = m.session_id, block_id = m.block_id, event = { type = kind, payload = payload },
   })
   if err then fail("input failed, inspect the terminal before retrying: " .. tostring(err)) end
 end
@@ -1017,6 +1163,8 @@ function ops.reply()
   local keys = list_arg(A.keys)
   if not text and #keys == 0 then fail("reply needs text=, text_file= or keys=") end
   local s = status(m)
+  if m.intent then fail("outstanding operation, inspect and reconcile it first") end
+  if s.oversize then fail(s.msg) end
   if not s.open or s.exit_code ~= nil then fail("worker has exited") end
   local answered = token(m, s)
   if A.expected then
@@ -1028,30 +1176,29 @@ function ops.reply()
     fail("already replied to this status; inspect the worker")
   end
 
-  local result = result_of(s)
+  local result = model.observe(m, s).result
   if (result == "finished" or result == "failed") and not collected(m, s) then
     fail("read and acknowledge the result with op=ack before starting another turn")
   end
   local previous
+  m = begin(m, { kind = "reply", phase = text and "paste" or "keys", token = answered,
+    next_turn = text and s.out_exists and (m.turn + 1) or nil })
+  if token(m, status(m, true)) ~= answered then
+    edit(m, function(row) row.intent = nil end)
+    fail("worker changed before input, inspect the run")
+  end
   if text then
-    -- A program can react to paste before Enter. Archive the previous
-    -- turn first, and restore it on failure unless new output arrived.
-    if exists(m.out) ~= s.out_exists then fail("worker output changed; inspect it before replying") end
+    -- Some programs react to paste before Enter. Preserve the previous
+    -- turn before either event and keep the intent on ambiguous delivery.
     if s.out_exists then
       previous = m.dir .. "/out." .. (m.turn or 1) .. ".md"
       assert(os.rename(m.out, previous))
     end
-    local ok, err = pcall(input, m, "paste", { text = text })
-    if not ok then
-      if previous and not exists(m.out) then assert(os.rename(previous, m.out)) end
-      fail(err)
-    end
+    input(m, "paste", { text = text })
     if previous then
-      m.turn = (m.turn or 1) + 1
-      s.out_exists = false
-      answered = token(m, s)
-      save_meta(m)
+      s.out_exists, s.digest = false, nil
     end
+    m = edit(m, function(row) row.intent.phase = "enter" end)
     rex.sleep(0.3)
     press(m, "enter")
   end
@@ -1059,8 +1206,11 @@ function ops.reply()
     if i > 1 or text then rex.sleep(0.15) end
     press(m, k)
   end
-  m.replied = answered
-  save_meta(m)
+  m = edit(m, function(row)
+    if previous then row.turn = row.turn + 1 end
+    row.intent = nil
+    row.replied = token(row, s)
+  end)
   emit({ name = m.name, sent = { text = text, keys = (#keys > 0) and array(keys) or nil },
     previous_out = previous })
 end
@@ -1070,7 +1220,9 @@ function ops.close()
   local targets, named = pick_targets()
   local closed, kept = array(), array()
   for _, m in ipairs(targets) do
-    if m.closed then
+    if m.intent then
+      kept[#kept + 1] = { name = m.name, reason = "inspect and reconcile " .. m.intent.kind }
+    elseif m.closed then
       if named then kept[#kept + 1] = { name = m.name, reason = "already closed" } end
     else
       local s = status(m)
@@ -1078,7 +1230,7 @@ function ops.close()
       if active then
         kept[#kept + 1] = { name = m.name, reason = "active descendant: " .. active }
       elseif not force and not collected(m, s) then
-        local result = result_of(s)
+        local result = model.observe(m, s).result
         local reason = not result and "working; pass force=true to close it"
           or result == "attention" and "pending prompt" or "uncollected result; use op=ack"
         kept[#kept + 1] = { name = m.name, state = s.state, reason = reason }
@@ -1093,19 +1245,20 @@ end
 -- Follow the live block even after a user moves it to another tab or layer.
 -- Do not raise, minimize or focus a stale launch-time container.
 local function present(op)
+  authorize(db)
   local m = worker_arg(op)
-  local window, layer = locate(m.block_id)
+  local window, layer = locate(m.block_id, view(m.session_id))
   if not window then fail("worker is detached or no longer in this session") end
   local show = op == "show"
   if layer.kind == "floating" then
     if not show and #layer.blocks > 1 then fail("refusing to hide other panes in this layer") end
     local _, err = rex.call("session.set_layer_state", {
-      session_id = SID, layer_id = layer.layer_id, state = show and "normal" or "minimized",
+      session_id = m.session_id, layer_id = layer.layer_id, state = show and "normal" or "minimized",
       focus = false, raise = show,
     })
     if err then fail("set_layer_state: " .. tostring(err)) end
   elseif show then
-    local _, err = rex.call("session.focus_block", { session_id = SID, block_id = m.block_id })
+    local _, err = rex.call("session.focus_block", { session_id = m.session_id, block_id = m.block_id })
     if err then fail("focus_block: " .. tostring(err)) end
   else
     fail("worker is tiled; only floating panes can be hidden")
@@ -1125,8 +1278,8 @@ function ops.list()
   for _, m in ipairs(all_metas(RUN)) do
     if everything or not m.closed then
       local s = status(m)
-      local r = report(m, s, result_of(s))
-      local window, layer = locate(m.block_id, snapshot)
+      local r = report(m, s, model.observe(m, s).result)
+      local window, layer = locate(m.block_id, s.open and m.session_id ~= SID and view(m.session_id) or snapshot)
       local floating = layer and layer.kind == "floating"
       r.monitored = m.watch ~= nil and not m.closed
       r.placement = floating and "floating" or window and "windows" or s.open and "detached" or nil
@@ -1144,11 +1297,14 @@ function ops.list()
       if w.monitored and w.open then watcher = ensure_watch() break end
     end
   end
-  emit({ run = RUN, session_id = SID, workers = out, pending = pending, watchdog_block = watcher })
+  local summary = model.summary(db, scope)
+  for _, key in ipairs({"tasks", "open_tasks", "uncertain", "cleanup"}) do array(summary[key]) end
+  summary.run, summary.session_id, summary.workers = RUN, SID, out
+  summary.pending, summary.watchdog_block = pending, watcher
+  emit(summary)
 end
 
 ops.resume = ops.list
-
-local op = str(A.op) or fail("pass op=start|wait|ack|reply|show|hide|close|list|resume|watchdog")
-local fn = ops[op] or fail("unknown op " .. op .. "; use start, wait, ack, reply, show, hide, close, list, resume or watchdog")
+if not open_run() then return end
+local fn = ops[str(A.op)] or fail("use start, wait, ack, reply, show, hide, close, list, resume, runs, claim, reconcile, resolve or watchdog")
 fn()
