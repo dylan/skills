@@ -12,7 +12,7 @@ The current agent coordinates the work. Keep orchestration in this conversation.
 
 A worker is an ordinary interactive agent session, such as `claude` or `codex`, started with the brief as its first prompt. The agent reports its own state with Rex's Program Status Protocol (OSC 7501): working, done, blocked on a question or a permission, idle, or failed. Rex shows those reports on the worker's pane or tab. `rex-worker.lua` follows them through Rex events and returns from `wait` when a worker needs the orchestrator. The orchestrator answers by typing into the worker's terminal with `reply`, and the worker carries on in the same session.
 
-This skill needs a reachable Rex server, the `rex` CLI, Python 3.9+ with standard-library SQLite, `openssl` and each worker's agent on the PATH. It was tested with Rex 1.0.1 and Claude Code, Codex and Copilot workers. An agent that doesn't report Program Status still runs, but `wait` only sees it when its program exits, and `close` needs `force=true` while it runs, since it stays `starting`.
+This skill needs a reachable Rex server, the `rex` CLI, Python 3.9+ with standard-library SQLite and each worker's agent on the PATH. It was tested with Rex 1.0.1 and Claude Code, Codex and Copilot workers. An agent that doesn't report Program Status still runs, but `wait` only sees it when its program exits, and `close` needs `force=true` while it runs, since it stays `starting`.
 
 ## Check Rex before running workers
 

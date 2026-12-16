@@ -1,5 +1,6 @@
 """Run with python3 tests/rex_workers_test.py on a machine with Rex running."""
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -116,13 +117,17 @@ class WorkerWaitTest(unittest.TestCase):
         launch = self.start("review", 'echo old > "$REX_WORKER_OUT"')
         first = self.worker("wait", "timeout=5")["workers"][0]
         self.worker("ack", "name=review", "expected=" + first["expected"], "disposition=resolved")
-        Path(launch["out"]).write_text("new\n")
+        replacement = b"new\r\n\x00\xff\n"
+        Path(launch["out"]).write_bytes(replacement)
         self.assertIn("expected", self.reject("ack", "name=review", "expected=" + first["expected"]))
         self.assertTrue(self.worker("close")["kept"])
         self.assertEqual(Path(first["evidence"]).read_text(), "old\n")
         new = self.worker("list")["workers"][0]
         self.assertFalse(new["collected"])
-        self.worker("ack", "name=review", "expected=" + new["expected"], "disposition=resolved")
+        receipt = self.worker("ack", "name=review", "expected=" + new["expected"], "disposition=resolved")
+        evidence = Path(receipt["evidence"])
+        self.assertEqual(evidence.name, f"result-{hashlib.sha256(replacement).hexdigest()}.md")
+        self.assertEqual(evidence.read_bytes(), replacement)
         self.worker("close")
         self.assertTrue(self.worker("list")["complete"])
 

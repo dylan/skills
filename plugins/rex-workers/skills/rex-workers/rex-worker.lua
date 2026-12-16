@@ -415,8 +415,9 @@ local function output(s, path)
     s.out_exists, s.oversize, s.msg = true, true, "result exceeds 2 MiB, inspect " .. path
     return s
   end
-  local hashed = run({ "openssl", "dgst", "-sha256" }, { stdin = bytes })
-  local hash = hashed.ok and trim(hashed.stdout):match("(%x+)$")
+  local hashed = rex.exec({ "python3", "-I", "-c",
+    "import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())" }, { stdin = bytes })
+  local hash = hashed and hashed.ok and trim(hashed.stdout):match("^(%x+)$")
   if not hash or #hash ~= 64 then fail("could not hash " .. path) end
   s.out_exists, s.digest, s.bytes = true, hash, bytes
   return s

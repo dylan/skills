@@ -1,5 +1,9 @@
 # Changelog
 
+## rex-workers v0.6.1 — 2026-12-16
+
+- Hash worker results with Python so the skill no longer needs `openssl`.
+
 ## rex-workers v0.6.0 — 2026-12-16
 
 - Keep tasks and follow-up separate from worker receipts. Recover open tasks across sessions, transfer ownership explicitly and inspect interrupted actions before retrying.
