@@ -125,7 +125,7 @@ Run coding agents such as Claude Code, Codex and Copilot in [Rex](https://www.su
 npx skills add dylan/skills --skill rex-workers    # any agent
 ```
 
-The skill needs a reachable Rex server, the `rex` CLI, Python 3.9+ with standard-library SQLite, `openssl` and each worker's agent on the PATH. It was tested with Rex 1.0.1 on macOS, with Claude Code, Codex and Copilot as workers.
+The skill needs a reachable Rex server, the `rex` CLI, Python 3.9+ with standard-library SQLite and each worker's agent on the PATH. It was tested with Rex 1.0.1 on macOS, with Claude Code, Codex and Copilot as workers.
 
 When you ask to run workers, the agent loads the installed `rex` skill (or reads `rex skill show`) and checks server access from the shell it will use. A shared process can inherit another pane's ID. If the intended session or pane is unclear, the agent asks you to choose before starting workers. A sandbox that blocks the Rex socket stops the run before any workers or worktrees are created. This works the same way for plugin and standalone installs and adds no startup hooks.
 
