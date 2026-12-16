@@ -41,6 +41,9 @@ class WorkerWaitTest(unittest.TestCase):
         return self.worker("start", f"name={name}", f"cmd={cmd}", "brief=test",
                            f"cwd={self.run_dir}", "notifications=false", *args)
 
+    def ack(self, worker):
+        return self.worker("ack", "name=" + worker["name"], "expected=" + worker["expected"])
+
     def capture(self, block):
         return subprocess.check_output(
             [*self.rex, "capture", "-s", self.sid, "-b", block, "--trim", "--unwrap"],
@@ -81,6 +84,7 @@ class WorkerWaitTest(unittest.TestCase):
         self.assertFalse(batch.get("timed_out"))
         self.assertEqual({w["name"]: w["result"] for w in batch["workers"]},
                          {"fast": "finished", "slow": "working"})
+        self.ack(batch["workers"][1])
         self.worker("close", "names=fast")
         self.assertEqual([w["name"] for w in self.worker("list")["workers"]], ["slow"])
 
@@ -145,8 +149,13 @@ printf '\033]7501;state=done:app=test\033\\'
 dd bs=1 count=3 of="$REX_WORKER_OUT.new" 2>/dev/null
 mv "$REX_WORKER_OUT.new" "$REX_WORKER_OUT"
 read answer""")
-        self.worker("wait", "timeout=5")
+        first = self.worker("wait", "timeout=5")["workers"][0]
+        self.assertIn("acknowledge", self.reject("reply", "name=turn", "text=new"))
+        self.ack(first)
         sent = self.worker("reply", "name=turn", "text=new")
+        current = self.worker("wait", "timeout=5")["workers"][0]
+        self.assertFalse(current["collected"])
+        self.assertIn("expected", self.reject("ack", "name=turn", "expected=" + first["expected"]))
         self.assertEqual(Path(sent["previous_out"]).read_text().strip(), "previous")
         self.assertEqual(Path(worker["out"]).read_text(), "new")
 
@@ -202,6 +211,123 @@ read answer""")
         self.assertIn("quiet: no visible progress", record["msg"])
         self.worker("reply", "name=quiet", "text=continue")
         self.eventually(activity, lambda r: r.get("state") == "idle")
+
+    def test_discarded_wait_replays_until_ack(self):
+        self.start("lost", 'echo result > "$REX_WORKER_OUT"')
+        subprocess.run([*self.command, "op=wait", "timeout=4"], check=True, env=self.env,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+        resumed = self.worker("resume")
+        self.assertEqual(resumed["pending"], ["lost"])
+        self.assertTrue(resumed["workers"][0]["reported"])
+        self.assertFalse(resumed["workers"][0]["collected"])
+        batch = self.worker("wait", "timeout=3")
+        result = batch["workers"][0]
+        self.assertEqual(result["result"], "finished")
+        self.assertIn("uncollected", self.worker("close")["kept"][0]["reason"])
+        self.assertIn("expected", self.reject("ack", "name=lost"))
+        self.assertTrue(self.ack(result)["collected"])
+        self.assertTrue(self.ack(result)["collected"])
+        self.assertEqual(self.worker("wait", "timeout=2")["pending"], [])
+        self.assertEqual(self.worker("resume")["pending"], [])
+        self.assertEqual(self.worker("close")["closed"][0]["name"], "lost")
+        history = self.worker("list", "all=true")["workers"][0]
+        self.assertTrue(history["closed"] and history["reported"] and history["collected"])
+        self.assertEqual(history["result"], "finished")
+
+    def test_acknowledged_worker_does_not_mask_later_worker(self):
+        self.start("first", 'echo done > "$REX_WORKER_OUT"')
+        self.start("second", "sleep 60")
+        first = self.worker("wait", "names=first", "timeout=4")["workers"][0]
+        self.ack(first)
+        partial = self.worker("wait", "timeout=1", code=5)
+        self.assertEqual(partial["pending"], ["second"])
+        second = next(w for w in partial["workers"] if w["name"] == "second")
+        self.assertIn("finished or failed", self.reject(
+            "ack", "name=second", "expected=" + second["expected"]))
+
+    def test_output_arriving_after_done_invalidates_prompt(self):
+        worker = self.start("late", r"printf '\033]7501;state=done:app=test\033\\'; sleep 60")
+        prompt = self.worker("wait", "timeout=4", code=4)["workers"][0]
+        self.assertIn("finished or failed", self.reject("ack", "name=late", "expected=" + prompt["expected"]))
+        Path(worker["out"]).write_text("ready")
+        self.assertIn("changed", self.reject("reply", "name=late", "text=no", "expected=" + prompt["expected"]))
+        self.assertIn("expected", self.reject("ack", "name=late", "expected=" + prompt["expected"]))
+        self.assertFalse(self.worker("list")["workers"][0]["reported"])
+        result = self.worker("wait", "timeout=3")["workers"][0]
+        self.assertEqual(result["result"], "finished")
+        self.assertNotEqual(prompt["expected"], result["expected"])
+        self.ack(result)
+
+    def test_file_change_during_wait_needs_no_terminal_event(self):
+        worker = self.start("late", r"printf '\033]7501;state=done:app=test\033\\'; sleep 60")
+        self.eventually(lambda: self.worker("list")["workers"][0], lambda w: w["state"] == "done")
+        with ThreadPoolExecutor() as pool:
+            wait = pool.submit(self.worker, "wait", "timeout=5")
+            self.eventually(lambda: Path(worker["dir"], ".waiting").exists(), bool)
+            Path(worker["out"]).write_text("arrived")
+            result = wait.result()["workers"][0]
+        self.assertEqual(result["result"], "finished")
+        self.assertTrue(result["out_exists"])
+
+    def test_uncollected_warning_survives_restart_and_clears_on_ack(self):
+        cmd = 'echo result > "$REX_WORKER_OUT"'
+        first = self.start("orphan", cmd, "unattended_timeout=2")
+        self.start("detached", cmd, "execution=detached", "unattended_timeout=2")
+        self.api("block.close", block_id=first["watchdog_block"])
+        watcher = self.worker("resume")["watchdog_block"]
+        reason = "orphan: finished result not collected"
+        self.eventually(lambda: self.capture(watcher), lambda log: reason in log)
+
+        def activity():
+            records = self.api("com.superlogical.terminal.program_status",
+                               block_id=watcher, args={}).get("records") or []
+            return records[0] if records else {}
+
+        self.eventually(activity, lambda r: r.get("msg") == reason)
+        orphan = next(w for w in self.worker("list")["workers"] if w["name"] == "orphan")
+        self.assertFalse(orphan["reported"])
+        self.ack(orphan)
+        self.eventually(activity, lambda r: r.get("state") == "idle")
+        log = self.capture(watcher)
+        self.assertEqual(log.count(reason), 1)
+        self.assertNotIn("detached:", log)
+
+    def test_failure_replays_and_stale_ack_cannot_collect_replacement(self):
+        self.start("retry", "exit 2")
+        for _ in range(2):
+            result = self.worker("wait", "timeout=4", code=3)["workers"][0]
+            self.assertEqual(result["result"], "failed")
+        self.ack(result)
+        self.worker("close")
+        self.start("retry", "exit 2")
+        self.assertIn("expected", self.reject("ack", "name=retry", "expected=" + result["expected"]))
+        self.assertFalse(self.worker("list")["workers"][0]["collected"])
+
+    def test_externally_closed_worker_can_be_acknowledged(self):
+        worker = self.start("lost", "sleep 60")
+        self.api("block.close", block_id=worker["block_id"])
+        failure = self.worker("wait", "timeout=4", code=3)["workers"][0]
+        self.assertFalse(failure["closed"])
+        self.assertEqual(failure["state"], "closed")
+        self.assertIn("uncollected", self.worker("close")["kept"][0]["reason"])
+        self.assertIn("still tracked", self.reject(
+            "start", "name=lost", "cmd=exit 0", "brief=test", "notifications=false"))
+        self.ack(failure)
+        self.assertEqual(self.worker("close")["closed"][0]["name"], "lost")
+
+    def test_parent_cannot_discard_finished_child(self):
+        cmd = 'echo done > "$REX_WORKER_OUT"'
+        parent = self.start("parent", cmd)
+        self.ack(self.worker("wait", "timeout=4")["workers"][0])
+        self.command[-1] = f"run={parent['dir']}/run"
+        self.start("child", cmd)
+        child = self.worker("wait", "timeout=4")["workers"][0]
+        self.command[-1] = f"run={self.run_dir}"
+        self.assertIn("child", self.worker("close")["kept"][0]["reason"])
+        self.command[-1] = f"run={parent['dir']}/run"
+        self.ack(child)
+        self.command[-1] = f"run={self.run_dir}"
+        self.assertEqual([w["name"] for w in self.worker("close")["closed"]], ["child", "parent"])
 
     def test_failure_keeps_priority(self):
         self.start("slow", "sleep 60")

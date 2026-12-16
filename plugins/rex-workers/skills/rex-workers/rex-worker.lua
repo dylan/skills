@@ -10,6 +10,7 @@
 --   rex do rex-worker.lua op=reply name=review-api keys=down,enter
 --   rex do rex-worker.lua op=show name=review-api
 --   rex do rex-worker.lua op=hide name=review-api
+--   rex do rex-worker.lua op=ack name=review-api "expected=$expected"
 --   rex do rex-worker.lua op=close
 --   rex do rex-worker.lua op=list
 --
@@ -318,9 +319,9 @@ end
 -- report, "exited" when its program ended without leaving done or error, and
 -- "closed" when its terminal is gone.
 local function status(m)
-  if m.closed then return { state = "closed", open = false } end
+  if m.closed then return { state = "closed", open = false, out_exists = exists(m.out) } end
   local p = probe(m)
-  if p == nil then return { state = "closed", open = false } end
+  if p == nil then return { state = "closed", open = false, out_exists = exists(m.out) } end
   local rec = worker_record(m)
   local s = { open = true }
   if p.last_exit then s.exit_code = p.last_exit.exit_code end
@@ -333,10 +334,12 @@ local function status(m)
   elseif not s.state then
     s.state = "starting"
   end
+  -- Use one observation across classification, dispatch and acknowledgement.
+  s.out_exists = exists(m.out)
   return s
 end
 
--- A signature of the status, so wait reports each change once.
+-- The terminal alone does not tell us when the worker publishes out.md.
 local function signature(s)
   return table.concat({ s.state or "", s.kind or "", s.record or "", s.updated_at or "",
     tostring(s.exit_code or "") }, "|")
@@ -347,8 +350,8 @@ end
 --   attention: blocked, idle, or done without out.md (a plain-text question)
 --   failed:    error, exited otherwise, done without out.md after the program
 --              exited, or terminal closed
-local function result_of(m, s)
-  local out = exists(m.out)
+local function result_of(s)
+  local out = s.out_exists
   if s.state == "done" then
     if out then return "finished" end
     -- Nothing is left to reply to once the program has exited.
@@ -364,15 +367,25 @@ end
 -- replacement worker has reused the name. No prompt text goes in the token.
 local function token(m, s)
   return m.block_id .. "|" .. tostring(m.turn or 1) .. "|" .. signature(s)
+    .. (s.out_exists and "|out" or "|no-out")
 end
 
--- One worker's entry in wait's and list's output.
+-- A wait may finish after its caller has gone away. Delivery and collection
+-- have separate receipts so a late wait cannot overwrite an ack, reply or close.
+local function collected(m, s)
+  return read_file(m.dir .. "/.collected") == token(m, s)
+end
+
 local function report(m, s, res)
+  local id = m.closed and m.closed_token or token(m, s)
   return {
     name = m.name, state = s.state, kind = s.kind, msg = s.msg, app = s.app,
-    exit_code = s.exit_code, result = res or "working",
-    expected = s.open and token(m, s) or nil,
-    out = m.out, out_exists = exists(m.out), block_id = m.block_id,
+    exit_code = s.exit_code, result = m.closed_result or res or "working",
+    expected = not m.closed and id or nil,
+    reported = read_file(m.dir .. "/.reported") == id,
+    collected = read_file(m.dir .. "/.collected") == id,
+    closed = m.closed or false,
+    out = m.out, out_exists = s.out_exists, block_id = m.block_id,
   }
 end
 
@@ -380,6 +393,24 @@ end
 -- Ops
 
 local ops = {}
+
+-- Only the coordinator can say that it read a result. Never infer this
+-- from a wait, a listing, a heartbeat or a terminal closing on its own.
+function ops.ack()
+  local name = str(A.name) or fail("ack needs name=")
+  local m = load_meta(name) or fail("no worker named " .. name)
+  if m.closed then fail("worker is closed") end
+  local s = status(m)
+  local result = result_of(s)
+  if not A.expected or A.expected ~= token(m, s) then
+    fail("ack needs the current expected= from wait, list or resume")
+  end
+  if result ~= "finished" and result ~= "failed" then
+    fail("ack only accepts a finished or failed result")
+  end
+  if not collected(m, s) then write_file(m.dir .. "/.collected", A.expected) end
+  emit(report(m, s, result))
+end
 
 -- The window that holds a block, and the floating layer it's in, or nil when
 -- the block isn't placed in this session.
@@ -407,8 +438,7 @@ local function active_descendant(m)
   for _, child in ipairs(all_metas(m.dir .. "/run")) do
     if not child.closed then
       local s = status(child)
-      local result = result_of(child, s)
-      if s.open and (not result or result == "attention") then return child.name end
+      if not collected(child, s) then return child.name end
       local active = active_descendant(child)
       if active then return active end
     end
@@ -423,6 +453,10 @@ local function close_worker(m, closed, parent)
     if not c.closed then close_worker(c, closed, m.name) end
   end
   local s = status(m)
+  -- A user may have started another turn during the nested cleanup.
+  if not truthy(A.force) and not collected(m, s) then
+    fail("worker " .. m.name .. " changed during cleanup; inspect the run")
+  end
   local left_open = (m.window_close == "manual" and s.open) or nil
   -- Closing the only block of a tab or floating layer closes it too, and
   -- closing the block alone spares anything the user moved in beside it.
@@ -430,6 +464,7 @@ local function close_worker(m, closed, parent)
     local _, err = rex.call("block.close", { session_id = SID, block_id = m.block_id })
     if err then fail("close " .. m.name .. ": " .. tostring(err)) end
   end
+  m.closed_token, m.closed_result = token(m, s), result_of(s) or "working"
   m.closed = true
   m.left_open = left_open
   save_meta(m)
@@ -593,14 +628,24 @@ function ops.watch()
     local now, opts = os.time(), m.watch
     local t = tracked[m.block_id] or { name = m.name, since = now, last_wait = now }
     tracked[m.block_id] = t
-    local result = result_of(m, s)
+    local result = result_of(s)
     local state = table.concat({s.state, s.kind or "", s.record or "", s.msg or "", result or ""}, "|")
-    if result == "failed" then state = result end
+    if result == "finished" or result == "failed" then
+      if collected(m, s) then
+        t.state, t.issue, t.unattended = nil, nil, nil
+        return
+      end
+      state = token(m, s)
+    end
     if t.state ~= state then
       t.state, t.since, t.warned, t.sample_at = state, now, nil, nil
     end
     local reason
     if result == "failed" then reason = "worker failed"
+    elseif result == "finished" then
+      if not opts.detached and now - t.since >= opts.unattended_timeout then
+        reason = "finished result not collected"
+      end
     elseif result == "attention" then
       if s.kind == "permission" then reason = "permission requested"
       elseif s.kind == "auth" then reason = "sign-in required"
@@ -737,8 +782,8 @@ function ops.start()
 
   -- Refuse a name an open worker or another block in the session already uses.
   local old = load_meta(name)
-  if old and not old.closed and probe(old) ~= nil then
-    fail("worker " .. name .. " is still open; close it first or pick another name")
+  if old and not old.closed then
+    fail("worker " .. name .. " is still tracked; resolve and close it first or pick another name")
   end
   local blocks = rex.call("session.list_blocks", { session_id = SID })
   for _, b in ipairs((blocks and blocks.blocks) or {}) do
@@ -825,113 +870,104 @@ function ops.wait()
   local interval = heartbeat(targets)
   if interval then rex.every(interval, function() heartbeat(targets) end) end
 
-  -- settled: workers with a new result; seen: workers whose result an earlier
-  -- wait already reported and that haven't changed since. Neither blocks
-  -- all=true, but only a settled worker ends a wait without all=true.
-  local by_block, settled, seen, idle_timer = {}, {}, {}, {}
-  local finished = false
-  for _, m in ipairs(targets) do
-    if m.block_id then by_block[m.block_id] = m end
-  end
+  local idle, blocks = {}, {}
+  local finished, settling, queued = false, false, false
+  for _, m in ipairs(targets) do blocks[m.block_id] = true end
 
-  local function finish(timed_out)
-    if finished then return end
-    finished = true
-    -- Rex keeps the script alive after an error in a handler or timer, so an
-    -- error here must still print and exit, or wait would never return.
-    local ok, result, code = pcall(function()
-      local out, rank, worst = array(), { finished = 0, attention = 1, failed = 2 }, nil
-      for _, m in ipairs(targets) do
-        local s = settled[m.name]
-        if s then
-          -- Reload, so a close or reply since this wait started isn't lost.
-          local cur = read_meta(m.dir) or m
-          cur.reported = signature(s.status)
-          save_meta(cur)
-        else
-          s = { status = status(m) }
-          s.result = result_of(m, s.status)
-          if not seen[m.name] and s.result then s.result = nil end
-        end
-        local r = report(m, s.status, s.result)
-        if s.status.open then r.screen = screen(m, 40) end
-        out[#out + 1] = r
-        -- An unchanged worker counts toward the exit status only under all=true.
-        local counts = settled[m.name] or (want_all and seen[m.name])
-        if counts and (not worst or rank[s.result] > rank[worst]) then worst = s.result end
+  -- Recheck after the screen settles, including the file. Done can precede
+  -- out.md and the user can answer a prompt before we deliver the snapshot.
+  local check
+  local function snapshot(settled, deadline)
+    local observations, active, ready = {}, 0, 0
+    for _, initial in ipairs(targets) do
+      local m = read_meta(initial.dir)
+      if not m or m.block_id ~= initial.block_id then
+        fail("worker " .. initial.name .. " replaced while waiting; inspect the run")
       end
-      local code = 0
-      if worst == "failed" then code = 3
-      elseif worst == "attention" then code = 4
-      elseif timed_out then code = 5 end
-      return { run = RUN, timed_out = timed_out or nil, workers = out }, code
-    end)
-    if not ok then emit({ run = RUN, error = tostring(result) }, 1) end
-    emit(result, code)
-  end
+      local s = status(m)
+      local res = result_of(s)
+      if s.state == "idle" then
+        if not idle[m.name] then
+          local timer = {}
+          idle[m.name] = timer
+          rex.after(IDLE_GRACE, function()
+            if idle[m.name] == timer then
+              timer.ready = true
+              check()
+            end
+          end)
+        end
+        if not idle[m.name].ready then res = nil end
+      else
+        idle[m.name] = nil
+      end
+      if m.replied == token(m, s) then res = nil end
+      local pending = not m.closed and not collected(m, s)
+      if pending then
+        active = active + 1
+        if res then ready = ready + 1 end
+      end
+      observations[#observations + 1] = { worker = m, status = s, result = res, pending = pending }
+    end
 
-  local function done_waiting()
-    if not want_all then return next(settled) ~= nil end
-    for _, m in ipairs(targets) do
-      if not settled[m.name] and not seen[m.name] then return false end
-    end
-    return true
-  end
-
-  -- Look at a worker's current status, settle it if it needs the orchestrator,
-  -- and finish when enough workers have settled.
-  local function check(m, idle_ok)
-    if finished or settled[m.name] then return end
-    local s = status(m)
-    if s.state ~= "idle" and idle_timer[m.name] then
-      idle_timer[m.name]:cancel()
-      idle_timer[m.name] = nil
-    end
-    -- A worker the orchestrator replied to still works until its status
-    -- changes, even if the agent hasn't updated its record yet.
-    if m.replied == signature(s) then
-      seen[m.name] = nil
-      return
-    end
-    local res = result_of(m, s)
-    seen[m.name] = (res and m.reported == signature(s)) or nil
-    if seen[m.name] then
-      if done_waiting() then finish(false) end
-      return
-    end
-    if s.state == "idle" and not idle_ok then
-      if not idle_timer[m.name] then
-        idle_timer[m.name] = rex.after(IDLE_GRACE, function()
-          idle_timer[m.name] = nil
-          check(m, true)
+    local done = active == 0 or ready == active or (not want_all and ready > 0)
+    if not done and not deadline then return end
+    if ready > 0 and not settled and not deadline then
+      if not settling then
+        settling = true
+        rex.after(SCREEN_SETTLE, function()
+          settling = false
+          check(true)
         end)
       end
       return
     end
-    if not res then return end
-    settled[m.name] = { status = s, result = res }
-    -- Give the agent a moment to draw what it reported, so the screen
-    -- in the report shows the question or prompt.
-    if done_waiting() then rex.after(SCREEN_SETTLE, function() finish(false) end) end
+
+    local out, pending, code = array(), array(), done and 0 or 5
+    for _, observation in ipairs(observations) do
+      local m, s, res = observation.worker, observation.status, observation.result
+      if observation.pending then
+        pending[#pending + 1] = m.name
+        if res then
+          write_file(m.dir .. "/.reported", token(m, s))
+          if res == "failed" then code = 3
+          elseif res == "attention" and code ~= 3 then code = 4 end
+        end
+      end
+      local r = report(m, s, res)
+      if s.open then r.screen = screen(m, 40) end
+      out[#out + 1] = r
+    end
+    finished = true
+    emit({ run = RUN, timed_out = not done or nil, workers = out, pending = pending }, code)
+  end
+
+  -- An uncaught callback error leaves rex do listening indefinitely.
+  check = function(settled, deadline)
+    if finished then return end
+    local ok, err = pcall(snapshot, settled, deadline)
+    if not ok then
+      finished = true
+      emit({ run = RUN, error = tostring(err) }, 1)
+    end
   end
 
   local function on_block(ctx, ev)
-    local id = ev.block_id or ctx.block_id
-    local m = id and by_block[id]
-    if m then check(m, false) end
+    if queued or not blocks[ev.block_id or ctx.block_id] then return end
+    queued = true
+    rex.after(0.05, function()
+      queued = false
+      check()
+    end)
   end
-  -- Handlers first, so a change that lands during the checks below is still heard.
   rex.on("terminal.program_status_changed", on_block)
   rex.on("terminal.program_status_removed", on_block)
   rex.on("terminal.child_exited", on_block)
   rex.on("block_closed", on_block)
-
-  if #targets == 0 then finish(false) return end
-  for _, m in ipairs(targets) do check(m, false) end
-  if not finished and timeout > 0 then
-    -- A completed wait can still be giving the terminal time to draw its screen.
-    rex.after(timeout, function() finish(not done_waiting()) end)
-  end
+  -- Filesystem changes alone do not send Rex events.
+  rex.every(2, function() check() end)
+  if timeout > 0 then rex.after(timeout, function() check(true, true) end) end
+  check()
 end
 
 -- Rex encodes key events according to the live terminal's keyboard mode.
@@ -982,21 +1018,26 @@ function ops.reply()
   if not text and #keys == 0 then fail("reply needs text=, text_file= or keys=") end
   local s = status(m)
   if not s.open or s.exit_code ~= nil then fail("worker has exited") end
-  local answered = signature(s)
+  local answered = token(m, s)
   if A.expected then
-    if A.expected ~= token(m, s) then fail("worker changed; inspect it before replying") end
-  elseif (m.reported or s.state ~= "starting") and m.reported ~= answered then
+    if A.expected ~= answered then fail("worker changed; inspect it before replying") end
+  elseif s.state ~= "starting" and read_file(m.dir .. "/.reported") ~= answered then
     fail("no current wait result; copy expected= from list or resume before replying")
   end
   if s.state ~= "starting" and m.replied == answered then
     fail("already replied to this status; inspect the worker")
   end
 
+  local result = result_of(s)
+  if (result == "finished" or result == "failed") and not collected(m, s) then
+    fail("read and acknowledge the result with op=ack before starting another turn")
+  end
   local previous
   if text then
     -- A program can react to paste before Enter. Archive the previous
     -- turn first, and restore it on failure unless new output arrived.
-    if exists(m.out) then
+    if exists(m.out) ~= s.out_exists then fail("worker output changed; inspect it before replying") end
+    if s.out_exists then
       previous = m.dir .. "/out." .. (m.turn or 1) .. ".md"
       assert(os.rename(m.out, previous))
     end
@@ -1007,6 +1048,8 @@ function ops.reply()
     end
     if previous then
       m.turn = (m.turn or 1) + 1
+      s.out_exists = false
+      answered = token(m, s)
       save_meta(m)
     end
     rex.sleep(0.3)
@@ -1034,8 +1077,11 @@ function ops.close()
       local active = not force and active_descendant(m)
       if active then
         kept[#kept + 1] = { name = m.name, reason = "active descendant: " .. active }
-      elseif (s.state == "working" or s.state == "starting") and not force then
-        kept[#kept + 1] = { name = m.name, state = s.state, reason = "working; pass force=true to close it" }
+      elseif not force and not collected(m, s) then
+        local result = result_of(s)
+        local reason = not result and "working; pass force=true to close it"
+          or result == "attention" and "pending prompt" or "uncollected result; use op=ack"
+        kept[#kept + 1] = { name = m.name, state = s.state, reason = reason }
       else
         close_worker(m, closed)
       end
@@ -1075,11 +1121,11 @@ function ops.list()
   local snapshot = view()
   local everything = truthy(A.all)
   local watcher = watch_block()
-  local out = array()
+  local out, pending = array(), array()
   for _, m in ipairs(all_metas(RUN)) do
     if everything or not m.closed then
       local s = status(m)
-      local r = report(m, s, result_of(m, s))
+      local r = report(m, s, result_of(s))
       local window, layer = locate(m.block_id, snapshot)
       local floating = layer and layer.kind == "floating"
       r.monitored = m.watch ~= nil and not m.closed
@@ -1089,6 +1135,7 @@ function ops.list()
       r.left_open, r.open = m.left_open, s.open
       r.cmd, r.cwd, r.turn, r.worktree = m.cmd, m.cwd, m.turn, m.worktree
       out[#out + 1] = r
+      if not r.closed and not r.collected then pending[#pending + 1] = m.name end
     end
   end
   if watcher ~= read_file(RUN .. "/.watchdog-ready") then watcher = nil end
@@ -1097,11 +1144,11 @@ function ops.list()
       if w.monitored and w.open then watcher = ensure_watch() break end
     end
   end
-  emit({ run = RUN, session_id = SID, workers = out, watchdog_block = watcher })
+  emit({ run = RUN, session_id = SID, workers = out, pending = pending, watchdog_block = watcher })
 end
 
 ops.resume = ops.list
 
-local op = str(A.op) or fail("pass op=start|wait|reply|show|hide|close|list|resume|watchdog")
-local fn = ops[op] or fail("unknown op " .. op .. "; use start, wait, reply, show, hide, close, list, resume or watchdog")
+local op = str(A.op) or fail("pass op=start|wait|ack|reply|show|hide|close|list|resume|watchdog")
+local fn = ops[op] or fail("unknown op " .. op .. "; use start, wait, ack, reply, show, hide, close, list, resume or watchdog")
 fn()

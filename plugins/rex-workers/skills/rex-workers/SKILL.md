@@ -36,8 +36,10 @@ rex do -s "$sid" -b "$bid" "$W" op=wait names=review-api
 # Copy expected from the worker entry in wait. Verify the question before replying.
 rex do -s "$sid" -b "$bid" "$W" op=reply name=review-api "expected=$expected" text="Use option B."
 rex do -s "$sid" -b "$bid" "$W" op=wait names=review-api
-# After checking the result and any requested review
+# Read the result and copy the latest expected value from this worker.
+rex do -s "$sid" -b "$bid" "$W" op=ack name=review-api "expected=$expected"
 rex do -s "$sid" -b "$bid" "$W" op=close names=review-api
+rex do -s "$sid" -b "$bid" "$W" op=list
 ```
 
 Every op prints one JSON object on stdout. `wait` also prints a `listening:` line on stderr, so parse stdout only. Pass arguments as `key=value`, or as JSON with `--args @args.json` when a value holds quotes that are hard to nest.
@@ -45,11 +47,12 @@ Every op prints one JSON object on stdout. `wait` also prints a `listening:` lin
 | Op | Arguments | What it does |
 | --- | --- | --- |
 | `start` | `name cmd`, `brief` or `brief_file`, and optionally `placement window_close cwd worktree branch base run session execution` and [watchdog options](#watchdog) | Starts the worker's command in a minimized floating pane or a background tab. |
-| `wait` | optionally `names timeout all` | Blocks until a worker finishes, needs the orchestrator, or fails. |
+| `wait` | optionally `names timeout all` | Returns pending results until collected or answered. |
+| `ack` | `name expected` | Acknowledges one inspected success or failure. Leaves the terminal open. |
 | `reply` | `name expected` and `text`, `text_file` or `keys` | Types into the worker's terminal: text and Enter, or named keys for pickers. |
 | `show` | `name` | Restores the current floating pane or focuses the worker’s tiled block. |
 | `hide` | `name` | Minimizes a floating layer that contains only this worker. |
-| `close` | optionally `names force` | Ends workers and closes their tabs and floating panes. |
+| `close` | optionally `names force` | Closes collected workers. Returns unresolved workers in `kept`. |
 | `list` | optionally `all` | Shows every open worker, or every worker with `all=true`, with its current state. |
 | `resume` | original `run` and `session` overrides if set | Lists current workers and restores a missing watchdog for open monitored workers. |
 | `watchdog` | original `run` and `session` overrides if set | Restarts a missing watchdog for open monitored workers or returns the existing block ID. |
@@ -104,7 +107,7 @@ The first monitored start creates a detached Rex terminal for the watchdog. It s
 On each `start`, pass `execution=detached` for detached runs, and translate `watchdog.enabled` to `watchdog=true|false`. Pass other saved watchdog fields directly, for example `notifications=false stall_timeout=900`. All thresholds are positive whole seconds. Settings apply to that worker.
 
 - Permission, sign-in and failure alerts fire on detection. Questions wait 30 seconds (`question_timeout`), idle workers without output 60 (`idle_timeout`).
-- During supervised work, `wait` refreshes a timestamp per target. After 60 seconds without a wait (`unattended_timeout`), a working worker triggers a warning. Detached workers skip this check.
+- During supervised work, `wait` refreshes a timestamp per target. A worker still working without a wait for `unattended_timeout` seconds triggers a warning. A finished result that stays uncollected for the same interval also triggers a warning, even if an earlier wait reported it. The default is 60 seconds. Detached runs skip both reminders. Other alerts still apply.
 - After 600 seconds without a change to status or the last 12 nonempty screen lines (`stall_timeout`), inspect the worker. Quiet jobs can still be working and spinners can look like progress.
 - The detached terminal logs each alert once per episode. The watchdog publishes its first outstanding issue through OSC 7501, leaving the worker’s own blocked and error records to Rex. It returns to idle when clear. By default the watcher requests a macOS notification on the Rex host, falling back to a terminal bell if unavailable. `notifications=false` disables macOS notifications and bells. The log and native Rex Activity remain available. Alerts include a name and reason, never screen contents.
 
@@ -112,9 +115,14 @@ On each `start`, pass `execution=detached` for detached runs, and translate `wat
 
 ## Wait for workers
 
-`wait` listens to Rex's events for the workers' terminals and never polls. Without `names`, it waits on every open worker. It returns as soon as one worker settles, or once all of them have with `all=true`. It reports each change in a worker's state once, so the next `wait` waits for something new. With `all=true`, a worker an earlier `wait` reported and that hasn't changed since counts as settled.
+`wait` listens to Rex events and rechecks state and output files every two seconds. It checks again before returning because `out.md` can arrive after `done`. Without `names`, it covers every open worker in the run. By default it wakes for the first unresolved result. With `all=true`, it waits until all outstanding workers have results or the deadline passes. If all results are collected, it returns immediately with an empty `pending` list.
 
-It returns one entry per worker:
+`wait`, `list` and `resume` include `pending`, the names of workers still working, waiting for input or awaiting collection in that operation's scope. A result stays pending if the wait response is lost. Another wait returns it again. When waiting on a subset, check the whole run with `op=list` before concluding.
+
+Each worker entry includes the following fields.
+
+- `reported` means a wait prepared this result for delivery. `collected` records an explicit acknowledgement. `closed` means the skill stopped tracking the worker. These are independent of whether the terminal still exists.
+- `expected` identifies the worker block, turn, terminal status and whether output exists. Copy it verbatim when acknowledging or replying.
 
 - `result` says what to do next: `finished`, `attention`, `failed`, or `working` for a worker that hasn't settled yet.
 - `state`, `kind` and `msg` come from the worker's own report. `state` is `working`, `done`, `blocked`, `idle` or `error`, or `starting` before its first report, `exited` after its program ends, and `closed` once its terminal is gone.
@@ -129,11 +137,17 @@ It returns one entry per worker:
 
 Read the JSON even on a nonzero exit. Exit 3 means failure, 4 means attention, 5 means timeout, 0 means success and 1 means a script error. Failure and attention take priority over timeout. If the deadline expires before the wait condition is met, `timed_out: true` is present even with partial results under `all=true`. Handle those results before waiting again. The default is 540 seconds.
 
+## Acknowledge a result
+
+Read the output of a `finished` worker or inspect the cause of a `failed` worker. Record the outcome and any follow-up needed in the current conversation or the caller’s task tracker. Then run `op=ack name=<worker> "expected=$expected"` for that result. Acknowledging means you have collected it. The caller still decides whether to accept the work. Repeating an acknowledgement for the same result is safe. If the token changed, read the latest result before taking another action.
+
+Only `finished` and `failed` accept acknowledgement. Answer a prompt with `reply` or let the user respond directly. Leave unanswered prompts out of subsequent waits for other workers until you can act on them. Never acknowledge another coordinator’s workers. A watchdog reminder cannot wake an agent that has ended its turn.
+
 ## Resume a run
 
 After interruption or on a request to resume detached work, recheck the Rex target. Run `rex do -s "$sid" -b "$bid" "$W" op=list` with the original `run=` and `session=` overrides, if any. Match names, working directories and briefs to this task. Ask if ownership is unclear. Leave unrelated workers alone. After confirming ownership, use `op=resume` with the same target and run directory. It reads current state and restores a missing watchdog without replaying a launch or consuming a wait result.
 
-Handle existing results **before** waiting. An earlier wait may already have reported a prompt. Read finished output, inspect failures and capture any pending prompt with `rex capture -s "$sid" -b "$worker_block" --trim --unwrap` using the listed block ID. Check the current screen before replying. Continue supervised with `op=wait names=...` for the remaining workers, then check the results and close the workers. If the list is empty, check `op=list all=true` and saved output before restarting anything.
+Handle existing results **before** waiting. Check each pending name against this task. Read outputs and failures, then acknowledge them. Capture prompts using `rex capture -s "$sid" -b "$worker_block" --trim --unwrap` and check the current screen before replying. Check collected workers for unfinished follow-up and cleanup. Continue with `op=wait names=...` for the remaining work. If the list is empty, inspect `op=list all=true` and saved output before restarting anything.
 
 ## Reply to a worker
 
@@ -145,7 +159,7 @@ Use the worker’s `expected` value from `wait`, `list` or `resume` with every r
 
 Rex encodes paste and key events for the terminal’s current mode. Send multiline input only when the program supports bracketed paste. Queuing input does not prove the program acted on it.
 
-When `out.md` exists, a `reply` with text moves it to `out.N.md`, so `out.md` always belongs to the current turn. A `reply` with only keys answers a prompt within the turn and leaves `out.md` in place.
+Acknowledge finished work before starting another turn. When `out.md` exists, a text reply archives it as `out.N.md`. A reply with only keys leaves the file in place.
 
 ## Name workers
 
@@ -161,7 +175,7 @@ The agent passes the saved `placement` to every `start` as `placement=`. In ever
 
 **User changes.** Respect manual layout changes. `list`, `show` and `hide` use live placement. A tiled worker reports `windows` even when sharing a tab. A detached worker remains detached. Showing a tiled worker focuses that block. Hiding a shared floating layer is refused to protect other panes.
 
-**Closing tabs and panes.** `close` closes the worker's tab or floating pane, unless the worker started with `window_close=manual`: then `close` stops tracking the worker and leaves its tab or pane open, with the agent still running, so the user can read it, keep typing to it, and close it by hand. `list all=true` shows such a worker as `closed` with `left_open: true`. `close` still skips a worker that is working unless the agent passes `force=true`; under `manual`, `force=true` stops tracking it and leaves the agent running in its tab or pane. A tab or pane left open keeps its label, so a new worker can't reuse that name until the user closes it. The agent never closes a tab or pane because its worker reported `done`: agents report `done` after every turn, and the orchestrator may still reply.
+**Closing tabs and panes.** Normal cleanup keeps workers with unfinished work, unresolved prompts or uncollected results. Read `kept` and resolve each entry. Use `force=true` only for intentional cancellations. With `window_close=manual`, closing stops tracking the worker and leaves its terminal available. `list all=true` shows `closed=true` and `left_open=true` in that case. A terminal left open keeps its label. Choose another name until the user closes it.
 
 Nested workers inherit their parent's `placement` and `window_close` unless their `start` passes others.
 
@@ -273,16 +287,16 @@ Init never starts a worker, and the agent doesn't commit the project file; the u
 4. **Start** every worker, with a `cmd` built from the saved `work` fields and the agent's own picks for the rest, and with the saved `placement` and `window_close` when there are any. Pass the [watchdog options](#watchdog) and keep the session, block, run directory and worker names. Announce the batch as progress with jobs, agents and models. If a launch fails, continue supervising the workers already started.
    - **Detached only:** hand off the names, session, run path and how to resume. Explain that the watchdog can alert but only the user can handle prompts while detached. Report only launch status, leave the workers open and stop here.
 5. **Immediately wait** with `op=wait names=one,two` for this batch and the saved `timeout=` if set. Omit `all=true` so a single prompt wakes you. If the shell tool yields a running command, continue that command to completion. Never start competing waits. Repeat steps 5–6 for every batch, including reviewers, until each worker has a result or a reported failure.
-6. **Handle each result** before waiting again. Remove finished and failed workers from the next wait. Include workers you replied to until their new turns settle.
-   - `finished`: read `out.md`.
+6. **Handle each result** before waiting again. Skip previously collected results. Answer prompts, and [acknowledge](#acknowledge-a-result) each inspected success and failure. Keep workers you replied to in the next wait until their new turns settle.
+   - For `finished`, read `out.md`, record the outcome and any follow-up, then use `op=ack` with that worker's current `expected` value.
    - `attention` with `kind=question`, or `done` without `out.md`: read `msg` and `screen` for the question. Answer it from the brief, the code or the conversation if you can. If the decision belongs to the user, ask them. Then `reply`, and wait again.
    - `attention` with `kind=auth`: ask the user to sign in directly in the worker pane. Never send credentials through `reply`.
    - `attention` with `kind=permission`, or `idle`: the agent shows a prompt, such as a folder trust prompt or approval for a command. Surface the worker name, requested action and reason immediately. Follow [Prompts](#prompts). While awaiting a user decision, supervise other workers if possible. If you must pause, identify outstanding workers and the decision needed.
-   - `failed`: read `screen`, and the whole terminal with `rex capture -s "$sid" -b "$worker_block" --trim`. Fix the brief and start a new worker, or report the failure.
+   - For `failed`, inspect the screen, exit status and available logs. Record the failure and next action, then acknowledge it. Resolve the problem or report the failure.
    - `working`: keep it in the next wait. On timeout inspect `screen` for missed prompts first. A timeout alone never justifies force-closing a worker.
    - Script or connection error: [resume the run](#resume-a-run). If access remains blocked, report which workers need supervision.
 7. **Check** the result against the brief. For requested independent review, use a `cmd` built from the saved `review` fields when there are any. See [Review round](#review-round).
-8. **Close** with `op=close names=...` scoped to this run. Check `kept` and reconcile any remaining workers with `op=list`. Under `window_close: manual`, the workers' tabs or floating panes stay open for the user. A worker that has finished stays open at its prompt until it is closed, because it's an interactive session. `close` skips workers that are still working unless you pass `force=true`. Every worker the orchestrator started must be closed before it reports success.
+8. **Reconcile and close.** Run `op=list` for the whole run and compare it with every worker launched for this task, including later batches and reviewers. Resolve pending work before cleanup. Run `op=close names=...` for your collected workers. Inspect `kept`, then run `op=list` again. Do not report success with missing workers, unresolved results or outstanding follow-up. If you need user input, state which workers remain and why.
 9. **Report** to the user: what each worker produced, the review findings and what was done about them, and anything left open, such as worktrees or branches.
 
 ## Prompts
@@ -309,7 +323,7 @@ Then merge the findings yourself: drop duplicates and anything the code disprove
 
 Keep coordination in the original conversation. If a worker explicitly needs to delegate a concrete subtask, it can use the inherited session, pane, `REX_WORKERS_SCRIPT` and nested run directory. Depth is limited to one extra level. The worker remains responsible for collecting those results and surfacing questions.
 
-Normal cleanup keeps a parent open while a descendant is working or waiting for input. Inspect the nested run before intervening. `force=true` cascades through descendants, so use it only for an intentional cancellation. If a close fails, recheck the live terminals before trying again.
+Normal cleanup keeps a parent open while a descendant is working, waiting for input or awaiting collection. Inspect the nested run before intervening. `force=true` cascades through descendants, so use it only for an intentional cancellation. If a close fails, recheck the live terminals before trying again.
 
 ## Several workers on one brief
 
