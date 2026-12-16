@@ -12,7 +12,7 @@ The current agent coordinates the work. Keep orchestration in this conversation.
 
 A worker is an ordinary interactive agent session, such as `claude` or `codex`, started with the brief as its first prompt. The agent reports its own state with Rex's Program Status Protocol (OSC 7501): working, done, blocked on a question or a permission, idle, or failed. Rex shows those reports on the worker's pane or tab. `rex-worker.lua` follows them through Rex events and returns from `wait` when a worker needs the orchestrator. The orchestrator answers by typing into the worker's terminal with `reply`, and the worker carries on in the same session.
 
-This skill needs a reachable Rex server, the `rex` CLI and each worker's agent on the PATH. It was tested with Rex 1.0.1 and Claude Code, Codex and Copilot workers. An agent that doesn't report Program Status still runs, but `wait` only sees it when its program exits, and `close` needs `force=true` while it runs, since it stays `starting`.
+This skill needs a reachable Rex server, the `rex` CLI, Python 3.9+ with standard-library SQLite, `openssl` and each worker's agent on the PATH. It was tested with Rex 1.0.1 and Claude Code, Codex and Copilot workers. An agent that doesn't report Program Status still runs, but `wait` only sees it when its program exits, and `close` needs `force=true` while it runs, since it stays `starting`.
 
 ## Check Rex before running workers
 
@@ -37,7 +37,7 @@ rex do -s "$sid" -b "$bid" "$W" op=wait names=review-api
 rex do -s "$sid" -b "$bid" "$W" op=reply name=review-api "expected=$expected" text="Use option B."
 rex do -s "$sid" -b "$bid" "$W" op=wait names=review-api
 # Read the result and copy the latest expected value from this worker.
-rex do -s "$sid" -b "$bid" "$W" op=ack name=review-api "expected=$expected"
+rex do -s "$sid" -b "$bid" "$W" op=ack name=review-api "expected=$expected" disposition=resolved
 rex do -s "$sid" -b "$bid" "$W" op=close names=review-api
 rex do -s "$sid" -b "$bid" "$W" op=list
 ```
@@ -46,15 +46,19 @@ Every op prints one JSON object on stdout. `wait` also prints a `listening:` lin
 
 | Op | Arguments | What it does |
 | --- | --- | --- |
-| `start` | `name cmd`, `brief` or `brief_file`, and optionally `placement window_close cwd worktree branch base run session execution` and [watchdog options](#watchdog) | Starts the worker's command in a minimized floating pane or a background tab. |
+| `start` | `name cmd`, `brief` or `brief_file`, and optionally `task placement window_close cwd worktree branch base run session execution` and [watchdog options](#watchdog) | Starts the worker's command in a minimized floating pane or a background tab. |
 | `wait` | optionally `names timeout all` | Returns pending results until collected or answered. |
-| `ack` | `name expected` | Acknowledges one inspected success or failure. Leaves the terminal open. |
+| `ack` | `name expected`, optional `disposition followup` | Collects one revision and optionally records acceptance or a child task. |
+| `resolve` | `task reason`, optional `outcome` | Records a decision after cleanup. Outcomes are `resolved` (default), `failed` and `cancelled`. |
+| `runs` | none | Lists retained runs, project paths, owners and sizes on this host. |
+| `claim` | `run epoch reason` | Explicitly transfers a run to this coordinator and advances the epoch. |
+| `reconcile` | `attempt rev action reason`, plus `block_id` to confirm launch | Records the verified outcome of an interrupted action without repeating it. |
 | `reply` | `name expected` and `text`, `text_file` or `keys` | Types into the worker's terminal: text and Enter, or named keys for pickers. |
 | `show` | `name` | Restores the current floating pane or focuses the worker’s tiled block. |
 | `hide` | `name` | Minimizes a floating layer that contains only this worker. |
 | `close` | optionally `names force` | Closes collected workers. Returns unresolved workers in `kept`. |
 | `list` | optionally `all` | Shows every open worker, or every worker with `all=true`, with its current state. |
-| `resume` | original `run` and `session` overrides if set | Lists current workers and restores a missing watchdog for open monitored workers. |
+| `resume` | optional `run cwd` | Inspects work and restores a missing watcher. Can discover a run from a new session. |
 | `watchdog` | original `run` and `session` overrides if set | Restarts a missing watchdog for open monitored workers or returns the existing block ID. |
 
 ## Start a worker
@@ -63,14 +67,14 @@ Every op prints one JSON object on stdout. `wait` also prints a `listening:` lin
 
 - `name` is lowercase kebab case, at most 32 characters, and unique among open workers. See [Name workers](#name-workers).
 - `cmd` is the command line that starts the agent. The script runs it with `sh -c` in the worker’s terminal using the host login environment. The script adds nothing to it, so the orchestrator chooses the agent, model, permission mode and every other flag.
-- `brief` holds the brief's text; `brief_file` names a file that holds it. One of them is required. The script saves it as `<run>/<name>/brief.md`, with every `$REX_WORKER_OUT` replaced by the result file's path.
+- `brief` holds the brief's text; `brief_file` names a file that holds it. One of them is required. The script saves it as `<attempt directory>/brief.md`, with every `$REX_WORKER_OUT` replaced by the result file's path.
 - `placement=floating` (the default) runs the worker in a minimized floating pane over the orchestrator's window; `placement=windows` runs it in its own background tab. See [Where workers show up](#where-workers-show-up).
 - `window_close=auto` (the default) lets `close` close a windows worker's tab or a floating worker's pane; `window_close=manual` leaves it open.
 - `cwd` defaults to the current directory.
 - `worktree=true` creates a git worktree beside the repository, `<repo>-<name>`, on branch `rex-workers/<name>` (or `branch=`), from `base=` or `HEAD`, and starts the worker there.
 - `session=` puts the worker's terminal in another Rex session. A floating pane then opens in that session's active window, so the session needs one. Pass the same `session=` to every later op on that worker. `run=` overrides the run directory.
 
-When `start` fails partway, it closes the pane or tab it opened and removes the worktree and branch it created, so a retry with the same name works.
+A new `start` creates a task and reserves its attempt before creating a worktree or terminal. Use `task=<id>` to retry an open task or perform recorded follow-up. Wait for an earlier attempt to close first. The response identifies `task`, `attempt`, `run`, `run_id` and `epoch`. If a launch fails partway, inspect the run and any worktree before retrying. Never start a duplicate to recover from a lost response.
 
 The worker's environment has `REX_WORKER_BRIEF`, the path of `brief.md`, and `REX_WORKER_OUT`, the path of `out.md`, the file its result goes in. Pass the brief to the agent as its first prompt with `"$(cat "$REX_WORKER_BRIEF")"`. Resolve the CLI in the coordinator's shell on the Rex host with `command -v`. Prefer its quoted absolute path, including any version manager shim. A noninteractive worker shell can have a different PATH. Only agents that control Rex need the Rex socket. Keep sandbox and approval settings in force.
 
@@ -92,7 +96,13 @@ For every field the preference leaves out, the agent picks a value per job to fi
 
 When a field names an agent that isn't on the PATH, or a model the agent rejects, the agent tells the user and picks another. An agent that fails to start on an unknown model shows `error` in `wait`; read `screen` to tell that case apart from a failure in the work.
 
-The run directory defaults to `$TMPDIR/rex-workers/<session id>/`. Each worker gets `<run>/<name>/` with `brief.md`, `out.md`, earlier turns' results as `out.N.md`, and `meta.json`.
+## Local state and retention
+
+The Lua controller calls its adjacent `catalog.py` for local SQLite transactions. Keep the skill directory together. The default state directory is `$XDG_STATE_HOME/rex-workers` or `~/.local/state/rex-workers`. The default run path uses the session ID within it. Custom `run=` paths select a workspace for attempt files and a key in that same catalog. Treat paths and IDs returned by the skill as opaque. Keep the host and local state directory consistent. Pre-0.6 runs use the old skill and original directory. Finish those runs with that version.
+
+Run `op=runs` to inspect disk usage. The database is capped at 32 MiB. It reuses freed pages. Completed history rotates automatically, oldest first, at 24 batches, 64 MiB of tracked history or 8 MiB of history metadata, whichever fills first. Starting another batch on a settled run archives the prior batch under a read-only key. The skill removes only its own retired attempt files. Git worktrees, project files and manually retained terminals have separate lifetimes. Copy deliverables into the project before accepting work.
+
+Open tasks and uncertain operations prevent eviction. The skill checks a 128 MiB budget for unfinished work, including reserved space for active results, before accepting new work. This is an admission check. Programs can still write their own files. Keep each output at or below 2 MiB. If capacity is exhausted, inspect `op=runs`, finish or explicitly cancel outstanding tasks, and retry. Keep credentials out of briefs, commands, outputs and reasons. Local state contains these records.
 
 ### Codex permissions
 
@@ -122,7 +132,7 @@ On each `start`, pass `execution=detached` for detached runs, and translate `wat
 Each worker entry includes the following fields.
 
 - `reported` means a wait prepared this result for delivery. `collected` records an explicit acknowledgement. `closed` means the skill stopped tracking the worker. These are independent of whether the terminal still exists.
-- `expected` identifies the worker block, turn, terminal status and whether output exists. Copy it verbatim when acknowledging or replying.
+- `expected` identifies the worker block, turn, status and SHA-256 digest of the observed output when present. Copy it verbatim when acknowledging or replying.
 
 - `result` says what to do next: `finished`, `attention`, `failed`, or `working` for a worker that hasn't settled yet.
 - `state`, `kind` and `msg` come from the worker's own report. `state` is `working`, `done`, `blocked`, `idle` or `error`, or `starting` before its first report, `exited` after its program ends, and `closed` once its terminal is gone.
@@ -139,15 +149,25 @@ Read the JSON even on a nonzero exit. Exit 3 means failure, 4 means attention, 5
 
 ## Acknowledge a result
 
-Read the output of a `finished` worker or inspect the cause of a `failed` worker. Record the outcome and any follow-up needed in the current conversation or the caller’s task tracker. Then run `op=ack name=<worker> "expected=$expected"` for that result. Acknowledging means you have collected it. The caller still decides whether to accept the work. Repeating an acknowledgement for the same result is safe. If the token changed, read the latest result before taking another action.
+Read the delivered `evidence` or `out` of a `finished` worker, or investigate a `failed` worker. Use `op=ack name=<worker> "expected=$expected"` with the current token. A plain acknowledgement leaves the task open for a decision. A new wait can replace the provisional delivery copy. The receipt points to the collected revision.
+
+- When the brief is satisfied, add `disposition=resolved`. Normal close of that same revision finalizes the task.
+- When work remains, add `disposition=followup "followup=Fix the findings in the review"`. The receipt and open child are saved together. Repeating the same acknowledgement returns the same child. Conflicting retries fail. Use the child's ID as `task=` on a new start or handle it directly. Decide the child before the parent.
+- After closing a collected attempt, use `op=resolve task=<id> "reason=Verified against the brief"` for a separate decision. Use `outcome=failed` or `outcome=cancelled` and give the reason when appropriate. Force-closing a pane leaves the decision open.
+
+A changed token requires reading the latest evidence. A failure receipt alone cannot complete the task. Normal close can leave tasks open after the last pane disappears.
 
 Only `finished` and `failed` accept acknowledgement. Answer a prompt with `reply` or let the user respond directly. Leave unanswered prompts out of subsequent waits for other workers until you can act on them. Never acknowledge another coordinator’s workers. A watchdog reminder cannot wake an agent that has ended its turn.
 
 ## Resume a run
 
-After interruption or on a request to resume detached work, recheck the Rex target. Run `rex do -s "$sid" -b "$bid" "$W" op=list` with the original `run=` and `session=` overrides, if any. Match names, working directories and briefs to this task. Ask if ownership is unclear. Leave unrelated workers alone. After confirming ownership, use `op=resume` with the same target and run directory. It reads current state and restores a missing watchdog without replaying a launch or consuming a wait result.
+Recheck the target and use `op=list run=<path>` when known. If the path was lost, `op=runs` lists candidates. From a fresh session `op=resume cwd=<original project>` can find a single unfinished match. If several runs match, inspect the candidates and select the right `run=`. Match names, directories and briefs. Ask if ownership is unclear. Keep passing the chosen `run=` to subsequent operations.
 
-Handle existing results **before** waiting. Check each pending name against this task. Read outputs and failures, then acknowledge them. Capture prompts using `rex capture -s "$sid" -b "$worker_block" --trim --unwrap` and check the current screen before replying. Check collected workers for unfinished follow-up and cleanup. Continue with `op=wait names=...` for the remaining work. If the list is empty, inspect `op=list all=true` and saved output before restarting anything.
+Inspection and watcher repair never transfer ownership. The initial coordinator is identified by its Rex block. A successor must first confirm responsibility and use `op=claim run=<path> epoch=<observed> "reason=Previous coordinator stopped"`. Pass the new `epoch=` on all subsequent mutations. A stale epoch is refused. Processes sharing a coordinator pane and epoch share authority. Nested workers inherit their own scope.
+
+Inspect `uncertain` first. It includes active operations, so check whether the original invocation is still running. If it stopped, inspect the terminal, Git and output files. Use `op=reconcile attempt=<id> rev=<revision> action=confirm "reason=<observed effect>"` for an established effect. Confirming launch also needs the verified full `block_id=`. Use `action=absent` only after establishing absence. If still ambiguous, keep it pending and ask. A confirmed paste may still need Enter. Never replay uncertain input, launch a second worker or remove a possibly used worktree.
+
+Handle pending workers before waiting again. Use the attempt's session ID and block for inspection. Then inspect `tasks`, including the recorded next action, evidence and nested scopes. An empty `pending` says nothing about open tasks. Root `list` and `resume` expose `open_tasks`, `uncertain`, `cleanup` and `complete`. A successful run requires `complete=true`. Failed or cancelled tasks are terminal but prevent success. The watchdog alerts while workers are present. Returning to the run is how someone discovers work after the last pane closes.
 
 ## Reply to a worker
 
@@ -288,7 +308,7 @@ Init never starts a worker, and the agent doesn't commit the project file; the u
    - **Detached only:** hand off the names, session, run path and how to resume. Explain that the watchdog can alert but only the user can handle prompts while detached. Report only launch status, leave the workers open and stop here.
 5. **Immediately wait** with `op=wait names=one,two` for this batch and the saved `timeout=` if set. Omit `all=true` so a single prompt wakes you. If the shell tool yields a running command, continue that command to completion. Never start competing waits. Repeat steps 5–6 for every batch, including reviewers, until each worker has a result or a reported failure.
 6. **Handle each result** before waiting again. Skip previously collected results. Answer prompts, and [acknowledge](#acknowledge-a-result) each inspected success and failure. Keep workers you replied to in the next wait until their new turns settle.
-   - For `finished`, read `out.md`, record the outcome and any follow-up, then use `op=ack` with that worker's current `expected` value.
+   - For `finished`, check the evidence against the brief. Use the current `expected` with `op=ack` and record acceptance or follow-up as described above. Keep the task open for a decision when needed.
    - `attention` with `kind=question`, or `done` without `out.md`: read `msg` and `screen` for the question. Answer it from the brief, the code or the conversation if you can. If the decision belongs to the user, ask them. Then `reply`, and wait again.
    - `attention` with `kind=auth`: ask the user to sign in directly in the worker pane. Never send credentials through `reply`.
    - `attention` with `kind=permission`, or `idle`: the agent shows a prompt, such as a folder trust prompt or approval for a command. Surface the worker name, requested action and reason immediately. Follow [Prompts](#prompts). While awaiting a user decision, supervise other workers if possible. If you must pause, identify outstanding workers and the decision needed.
@@ -296,7 +316,7 @@ Init never starts a worker, and the agent doesn't commit the project file; the u
    - `working`: keep it in the next wait. On timeout inspect `screen` for missed prompts first. A timeout alone never justifies force-closing a worker.
    - Script or connection error: [resume the run](#resume-a-run). If access remains blocked, report which workers need supervision.
 7. **Check** the result against the brief. For requested independent review, use a `cmd` built from the saved `review` fields when there are any. See [Review round](#review-round).
-8. **Reconcile and close.** Run `op=list` for the whole run and compare it with every worker launched for this task, including later batches and reviewers. Resolve pending work before cleanup. Run `op=close names=...` for your collected workers. Inspect `kept`, then run `op=list` again. Do not report success with missing workers, unresolved results or outstanding follow-up. If you need user input, state which workers remain and why.
+8. **Reconcile and close.** Use root `op=list` across all batches. Inspect uncertain operations, collect results and run `op=close names=...` for collected workers. Check `kept`. Handle outstanding tasks, resolve decisions and recheck the run. Report success only with `complete=true`. Surface failed tasks or any decisions still needed.
 9. **Report** to the user: what each worker produced, the review findings and what was done about them, and anything left open, such as worktrees or branches.
 
 ## Prompts
@@ -331,7 +351,7 @@ Start several workers on the same brief only on purpose: to compare agents or mo
 
 ## Worktrees
 
-The script removes a worktree only when `start` fails after creating it. Otherwise it leaves worktrees in place, because they hold the work. After the work is merged into the target branch or discarded, remove each one with `git worktree remove <path>` and delete its branch. If the user wants to review first, leave them and list the paths in the report.
+The script leaves worktrees in place, including on interrupted starts. Inspect them before cleanup and list retained paths in the report. Remove a worktree only after the work has been merged or explicitly discarded.
 
 ## Gotchas
 

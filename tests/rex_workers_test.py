@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import time
@@ -20,6 +21,7 @@ class WorkerWaitTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.run_dir = directory.name
+        self.env["XDG_STATE_HOME"] = self.run_dir
         session = json.loads(subprocess.check_output(
             [*self.rex, "new", f"wait-test-{uuid.uuid4().hex[:8]}", "--json", "--", "sleep", "90"],
             env=self.env, timeout=10,
@@ -60,6 +62,154 @@ class WorkerWaitTest(unittest.TestCase):
                 self.fail(f"Condition not met: {value}")
             time.sleep(0.25)
 
+
+    def test_followup_survives_session_loss_and_claim(self):
+        # A fresh coordinator knows the project, but has no run path or conversation.
+        self.env["XDG_STATE_HOME"] = self.run_dir
+        first = self.command[:-1]
+        first_session = json.loads(subprocess.check_output(
+            [*self.rex, "new", f"review-{uuid.uuid4().hex[:8]}", "--json", "--", "sleep", "60"],
+            env=self.env, timeout=10))
+        self.command = [*self.rex, "do", "-s", first_session["session_id"], "-b",
+                        first_session["initial_windows"][0]["block_ids"][0], str(SCRIPT)]
+        try:
+            self.worker("start", "name=review", 'cmd=echo defects > "$REX_WORKER_OUT"',
+                        "brief=Review this change", "watchdog=false")
+            result = self.worker("wait", "timeout=5")["workers"][0]
+            request = ["name=review", "expected=" + result["expected"],
+                       "disposition=followup", "followup=Fix findings"]
+            receipt = self.worker("ack", *request)
+            self.assertEqual(self.worker("ack", *request)["child"], receipt["child"])
+            self.assertIn("conflict", self.reject("ack", *request[:-1], "followup=Ignore findings"))
+            self.worker("close")
+        finally:
+            subprocess.check_call([*self.rex, "kill", first_session["session_id"]], env=self.env)
+            self.command = first
+        state = self.worker("resume")
+        self.assertEqual(state["pending"], [])
+        self.assertFalse(state["complete"])
+        self.assertEqual(state["open_tasks"], [receipt["task"], receipt["child"]])
+        child = state["tasks"][1]
+        self.assertEqual(child["brief"], "Fix findings")
+        self.assertEqual(Path(child["evidence"]).read_text().strip(), "defects")
+        self.command.append("run=" + state["run"])
+        self.assertIn("owner", self.reject("resolve", "task=" + child["id"], "reason=fixed"))
+        self.worker("claim", "epoch=1", "reason=Session ended")
+        self.assertIn("epoch", self.reject("resolve", "epoch=1", "task=" + child["id"], "reason=fixed"))
+        self.assertIn("child", self.reject("resolve", "epoch=2", "task=" + receipt["task"], "reason=ok"))
+        self.worker("resolve", "epoch=2", "task=" + child["id"], "reason=Fixed directly")
+        self.worker("resolve", "epoch=2", "task=" + receipt["task"], "reason=Verified")
+        self.assertTrue(self.worker("list")["complete"])
+
+    def test_collection_and_cleanup_do_not_decide_task(self):
+        self.start("done", 'echo result > "$REX_WORKER_OUT"')
+        record = self.ack(self.worker("wait", "timeout=5")["workers"][0])
+        self.worker("close")
+        summary = self.worker("resume")
+        self.assertEqual(summary["pending"], [])
+        self.assertEqual(summary["open_tasks"], [record["task"]])
+        self.assertFalse(summary["complete"])
+        self.worker("resolve", "task=" + record["task"], "reason=verified")
+        self.assertTrue(self.worker("list")["complete"])
+
+    def test_rewritten_output_supersedes_accepted_revision(self):
+        launch = self.start("review", 'echo old > "$REX_WORKER_OUT"')
+        first = self.worker("wait", "timeout=5")["workers"][0]
+        self.worker("ack", "name=review", "expected=" + first["expected"], "disposition=resolved")
+        Path(launch["out"]).write_text("new\n")
+        self.assertIn("expected", self.reject("ack", "name=review", "expected=" + first["expected"]))
+        self.assertTrue(self.worker("close")["kept"])
+        self.assertEqual(Path(first["evidence"]).read_text(), "old\n")
+        new = self.worker("list")["workers"][0]
+        self.assertFalse(new["collected"])
+        self.worker("ack", "name=review", "expected=" + new["expected"], "disposition=resolved")
+        self.worker("close")
+        self.assertTrue(self.worker("list")["complete"])
+
+    def test_same_session_rotates_completed_batch(self):
+        for i in range(2):
+            launch = self.start("review", 'echo result > "$REX_WORKER_OUT"', "watchdog=false")
+            row = self.worker("wait", "timeout=5")["workers"][0]
+            self.worker("ack", "name=review", "expected=" + row["expected"], "disposition=resolved")
+            self.worker("close")
+            state = self.worker("list")
+            self.assertTrue(state["complete"])
+            self.assertEqual(len(state["tasks"]), 1)
+            self.assertEqual(launch["run_id"], state["run_id"])
+        runs = self.worker("runs")["runs"]
+        self.assertEqual(len(runs), 2)
+        self.assertNotEqual(runs[0]["run_id"], runs[1]["run_id"])
+        self.command[-1] = "run=" + runs[1]["run"]
+        self.assertTrue(self.worker("list", "all=true")["workers"][0]["closed"])
+
+    def test_same_name_race_only_starts_once(self):
+        def launch(_):
+            return subprocess.run([*self.command, "op=start", "name=once", "cmd=sleep 60",
+                                   "brief=test", "watchdog=false"],
+                                  capture_output=True, env=self.env, timeout=15)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            attempts = list(pool.map(launch, range(4)))
+        self.assertEqual(sum(r.returncode == 0 for r in attempts), 1)
+        self.assertEqual(sum(b.get("label") == "once" for b in self.api("session.list_blocks")["blocks"]), 1)
+        self.assertEqual(len(self.worker("list")["tasks"]), 1)
+
+    def test_failed_attempt_can_retry_same_task_without_losing_history(self):
+        first = self.start("worker", "exit 1", "watchdog=false")
+        self.ack(self.worker("wait", "timeout=5", code=3)["workers"][0])
+        self.worker("close")
+        second = self.start("worker", 'echo ok > "$REX_WORKER_OUT"', "watchdog=false", "task=" + first["task"])
+        self.assertEqual(first["task"], second["task"])
+        self.assertNotEqual(first["dir"], second["dir"])
+        self.assertEqual(len(self.worker("list", "all=true")["workers"]), 2)
+
+    def interrupt_after(self, method):
+        # Inject only at the Rex boundary in a private copy. The real external
+        # call succeeds, but the coordinator never receives its response.
+        copy = Path(self.run_dir) / "fault"
+        shutil.copytree(SCRIPT.parent, copy)
+        wrapper = copy / SCRIPT.name
+        wrapper.write_text("""
+local call = rex.call
+rex.call = function(method, args)
+  local result, err = call(method, args)
+  if method == "%s" then error("lost response") end
+  return result, err
+end
+""" % method + SCRIPT.read_text())
+        self.command[-2] = str(wrapper)
+        self.addCleanup(self.command.__setitem__, -2, str(SCRIPT))
+
+    def test_lost_launch_response_recovers_one_block(self):
+        self.interrupt_after("session.new_window")
+        self.assertIn("lost response", self.reject("start", "name=lost", "placement=windows",
+                      "cmd=sleep 60", "brief=review", "watchdog=false"))
+        self.command[-2] = str(SCRIPT)
+        op = self.worker("resume")["uncertain"][0]
+        self.assertEqual(op["phase"], "launch")
+        self.assertIn("tracked", self.reject("start", "name=lost", "cmd=exit 1", "brief=test"))
+        matching = [b for b in self.api("session.list_blocks")["blocks"] if b.get("label") == "lost"]
+        self.assertEqual(len(matching), 1)
+        bid = matching[0]["block_id"]
+        self.worker("reconcile", "attempt=" + op["attempt"], f"rev={op['rev']}", "action=confirm",
+                    "block_id=" + bid, "reason=verified command and pane")
+        state = self.worker("resume")
+        self.assertFalse(state["uncertain"])
+        self.assertEqual(state["workers"][0]["block_id"], bid)
+
+    def test_interrupted_paste_is_never_replayed(self):
+        self.start("waiter", 'read line && echo "$line" > "$REX_WORKER_OUT"', "watchdog=false")
+        self.interrupt_after("block.event")
+        self.assertIn("lost response", self.reject("reply", "name=waiter", "text=exactly-once"))
+        self.command[-2] = str(SCRIPT)
+        op = self.worker("list")["uncertain"][0]
+        self.assertEqual(op["phase"], "paste")
+        self.reject("reply", "name=waiter", "text=again")
+        self.assertIn("exactly-once", self.capture(op["block_id"]))
+        self.worker("reconcile", "attempt=" + op["attempt"], f"rev={op['rev']}", "action=confirm",
+                    "reason=inspected paste")
+        self.worker("reply", "name=waiter", "keys=enter")
+        result = self.worker("wait", "timeout=5")["workers"][0]
+        self.assertEqual(Path(result["out"]).read_text(), "exactly-once\n")
 
     def test_partial_batch_and_recovery(self):
         self.start("slow", 'read line && echo "$line" > "$REX_WORKER_OUT"')
