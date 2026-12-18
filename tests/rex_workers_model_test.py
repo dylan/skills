@@ -108,6 +108,30 @@ class Recovery(RuleBasedStateMachine):
             assert self.observe().pending == (self.received is None)
 
 
+class SummaryTest(unittest.TestCase):
+    def test_compact_brief_summary_and_utf8_truncation(self):
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        model = lua.execute(SOURCE.read_text())
+        db = model.new("run", "project", "first")
+        long_utf8 = "#   \n\n## タイトル " + ("é" * 90) + "\nmore detail " + ("x" * 200)
+        worker = lua.table(name="utf8", turn=1)
+        a = model.reserve(db, "root", "root", None, worker, long_utf8, None)
+
+        compact = model.summary(db, None)
+        task = compact.tasks[1]
+        self.assertIsNone(task.brief)
+        self.assertEqual(task.brief_bytes, len(long_utf8.encode("utf-8")))
+        self.assertEqual(task.brief_file, a.dir + "/brief.md")
+        self.assertTrue(task.brief_summary.startswith("タイトル "))
+        self.assertLessEqual(len(task.brief_summary.encode("utf-8")), 120)
+        self.assertTrue(task.brief_summary.endswith("..."))
+        # Must stay valid UTF-8 (no split continuation bytes)
+        task.brief_summary.encode("utf-8").decode("utf-8")
+
+        full = model.summary(db, None, lua.table(full_brief=True))
+        self.assertEqual(full.tasks[1].brief, long_utf8)
+
+
 TestRecovery = Recovery.TestCase
 TestRecovery.settings = settings(max_examples=100, stateful_step_count=60, deadline=None, database=None)
 

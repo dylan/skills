@@ -185,7 +185,48 @@ function M.observe(m, s)
            pending = not m.closed and not collected }
 end
 
-function M.summary(db, scope)
+local INLINE_BRIEF_MAX = 240
+local SUMMARY_MAX_BYTES = 120
+
+local function trim_text(s)
+  return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function utf8_truncate(s, limit)
+  if #s <= limit then return s end
+  local cut = math.max(0, limit - 3)
+  while cut > 0 do
+    local b = s:byte(cut + 1)
+    if not b or b < 0x80 or b >= 0xC0 then break end
+    cut = cut - 1
+  end
+  if cut > 0 then
+    local lead = s:byte(cut)
+    local seq_len = lead < 0x80 and 1 or lead >= 0xF0 and 4 or lead >= 0xE0 and 3 or lead >= 0xC0 and 2 or 1
+    if seq_len > 1 then
+      -- Count complete sequence length at cut; back out incomplete trailing UTF-8 char.
+      local start = cut
+      while start > 1 and s:byte(start) >= 0x80 and s:byte(start) < 0xC0 do start = start - 1 end
+      local first = s:byte(start)
+      local need = first < 0x80 and 1 or first >= 0xF0 and 4 or first >= 0xE0 and 3 or first >= 0xC0 and 2 or 1
+      if (cut - start + 1) < need then cut = start - 1 end
+    end
+  end
+  return s:sub(1, math.max(0, cut)) .. "..."
+end
+
+local function summarize_brief(text)
+  for line in ((text or "") .. "\n"):gmatch("([^\r\n]*)\r?\n") do
+    local cleaned = trim_text(line:gsub("^#+%s*", ""))
+    if cleaned ~= "" then
+      return utf8_truncate(cleaned, SUMMARY_MAX_BYTES)
+    end
+  end
+  return ""
+end
+
+function M.summary(db, scope, opts)
+  local full_brief = opts and opts.full_brief
   local tasks, open, uncertain, cleanup = {}, {}, {}, {}
   local complete = #db.tasks > 0 and not scope
   local children, latest = {}, {}
@@ -210,6 +251,12 @@ function M.summary(db, scope)
     if not scope or t.scope == scope then
       local row = {}
       for k, v in pairs(t) do row[k] = v end
+      local raw_brief = t.brief or ""
+      row.brief_bytes = #raw_brief
+      row.brief_summary = summarize_brief(raw_brief)
+      if not full_brief and #raw_brief > INLINE_BRIEF_MAX then
+        row.brief = nil
+      end
       local m = latest[t.id]
       if t.status ~= "resolved" then complete = false end
       if t.status == "open" then
@@ -221,6 +268,7 @@ function M.summary(db, scope)
       if m then
         row.block_id, row.attempt_scope = m.block_id, m.scope
         row.worker, row.session_id, row.worktree = m.name, m.session_id, m.worktree
+        if m.dir then row.brief_file = m.dir .. "/brief.md" end
       end
       table.insert(tasks, row)
     end

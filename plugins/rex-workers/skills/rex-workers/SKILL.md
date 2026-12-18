@@ -6,7 +6,7 @@ argument-hint: <the work to split across workers>
 
 # Rex workers
 
-**Supervise by default.** A launch announcement is a progress update. Immediately call `op=wait` for the batch and keep handling results in this turn. Never send a final answer with outstanding workers unless the user chose detached execution or you need their input to proceed. If interrupted, [resume the run](#resume-a-run) before launching replacements.
+**Supervise by default.** A launch announcement is a progress update. Immediately call `op=wait` (use `timeout=0` when running `wait` inside a background shell call so it settles without expiring) and keep handling results in this turn. Never send a final answer with outstanding workers unless the user chose detached execution or you need their input to proceed. After a finite `op=wait` timeout (`exit 5`), never end your turn until a replacement `op=wait` is running and confirmed. If interrupted, [resume the run](#resume-a-run) before launching replacements.
 
 The current agent coordinates the work. Keep orchestration in this conversation. Follow the user's or project's plan, dependencies, acceptance criteria and review policy. A unit of work can come from a conversation, ticket, spec or file. Give each worker a concrete task in its own Rex terminal. Use Rex for visibility and interaction, and the Lua watchdog for monitoring. Never launch another agent just to manage workers.
 
@@ -57,8 +57,8 @@ Every op prints one JSON object on stdout. `wait` also prints a `listening:` lin
 | `show` | `name` | Restores the current floating pane or focuses the worker’s tiled block. |
 | `hide` | `name` | Minimizes a floating layer that contains only this worker. |
 | `close` | optionally `names force` | Closes collected workers. Returns unresolved workers in `kept`. |
-| `list` | optionally `all` | Shows every open worker, or every worker with `all=true`, with its current state. |
-| `resume` | optional `run cwd` | Inspects work and restores a missing watcher. Can discover a run from a new session. |
+| `list` | optionally `all brief` | Shows every open worker, or every worker with `all=true`. Long task briefs (>240 B) are omitted unless `brief=true`; summary/file fields stay present. |
+| `resume` | optional `run cwd brief` | Inspects work and restores a missing watcher (`brief=true` includes full task briefs). Can discover a run from a new session. |
 | `watchdog` | original `run` and `session` overrides if set | Restarts a missing watchdog for open monitored workers or returns the existing block ID. |
 
 ## Start a worker
@@ -71,8 +71,8 @@ Every op prints one JSON object on stdout. `wait` also prints a `listening:` lin
 - `placement=floating` (the default) runs the worker in a minimized floating pane over the orchestrator's window; `placement=windows` runs it in its own background tab. See [Where workers show up](#where-workers-show-up).
 - `window_close=auto` (the default) lets `close` close a windows worker's tab or a floating worker's pane; `window_close=manual` leaves it open.
 - `cwd` defaults to the current directory.
-- `worktree=true` creates a git worktree beside the repository, `<repo>-<name>`, on branch `rex-workers/<name>` (or `branch=`), from `base=` or `HEAD`, and starts the worker there.
-- `session=` puts the worker's terminal in another Rex session. A floating pane then opens in that session's active window, so the session needs one. Pass the same `session=` to every later op on that worker. `run=` overrides the run directory.
+- `worktree=true` (strictly `true` or `false`) creates a git worktree beside the repository, `<repo>-<name>`, on branch `rex-workers/<name>` (or `branch=`), from `base=` or `HEAD`, and starts the worker there.
+- `session=` puts the worker's terminal in another Rex session. A floating pane then opens in that session's active window, so the session needs one. Pass the same `session=` to every later op on that worker. `run=` overrides the run directory. Workers in the same session share the default session run until a batch reaches `complete=true` (which archives it); pass an explicit shared `run=` across related waves so a single `op=wait timeout=0` monitors the whole multi-wave batch.
 
 A new `start` creates a task and reserves its attempt before creating a worktree or terminal. Use `task=<id>` to retry an open task or perform recorded follow-up. Wait for an earlier attempt to close first. The response identifies `task`, `attempt`, `run`, `run_id` and `epoch`. If a launch fails partway, inspect the run and any worktree before retrying. Never start a duplicate to recover from a lost response.
 
@@ -87,6 +87,21 @@ copilot --model auto --add-dir "$(dirname "$REX_WORKER_OUT")" -i "$(cat "$REX_WO
 ```
 
 `out.md` sits outside the project, so give the agent write access to its directory, as `--add-dir` does above. Without it, the worker stops at a permission prompt when it writes its result.
+
+### Headless workers
+
+When starting non-interactive one-shot workers (`claude -p`, `codex exec`), wrap the command with `headless-stream.py` sitting next to `SKILL.md` (`${CLAUDE_SKILL_DIR}/headless-stream.py` in Claude Code, or `"$(dirname "$REX_WORKERS_SCRIPT")/headless-stream.py"` for nested workers). It streams JSON events as compact pane progress lines, emits Rex OSC 7501 (`working` only when output arrives, plus `done`/`error` on exit), and preserves the child's exit code:
+
+```sh
+python3 "${CLAUDE_SKILL_DIR}/headless-stream.py" --format claude --app claude-worker -- \
+  "$claude_bin" -p --output-format stream-json --verbose --model sonnet \
+  --add-dir "$(dirname "$REX_WORKER_OUT")" -- "$(cat "$REX_WORKER_BRIEF")"
+
+python3 "${CLAUDE_SKILL_DIR}/headless-stream.py" --format codex --app codex-worker -- \
+  "$codex_bin" exec --json --add-dir "$(dirname "$REX_WORKER_OUT")" "$(cat "$REX_WORKER_BRIEF")"
+```
+
+Without streaming JSON flags, `--format auto` still passes plain text through safely. Use `--ask-for-approval` only on interactive `codex`, not `codex exec`.
 
 ### Pick the agent, model and effort
 
@@ -145,7 +160,7 @@ Each worker entry includes the following fields.
 | `attention` | `blocked`, `idle` for more than 3 seconds, or `done` without `out.md` while the agent still runs, which usually means the worker asked something in plain text and is waiting. |
 | `failed` | `error`, the program exited without a result, or the terminal closed. |
 
-Read the JSON even on a nonzero exit. Exit 3 means failure, 4 means attention, 5 means timeout, 0 means success and 1 means a script error. Failure and attention take priority over timeout. If the deadline expires before the wait condition is met, `timed_out: true` is present even with partial results under `all=true`. Handle those results before waiting again. The default is 540 seconds.
+Read the JSON even on a nonzero exit. Exit 3 means failure, 4 means attention, 5 means timeout, 0 means success and 1 means a script error. Failure and attention take priority over timeout. If the deadline expires before the wait condition is met, `timed_out: true` is present even with partial results under `all=true`. Handle those results before waiting again. The default is 540 seconds; `timeout=0` disables the deadline and waits until the workers settle (recommended when invoking `op=wait` inside a background shell call while the watchdog handles stall detection). If a finite `op=wait` exits 5, inspect progress or launch a replacement `op=wait` before ending your turn.
 
 ## Acknowledge a result
 
@@ -254,7 +269,7 @@ review:
 worktrees: parallel-writers
 # How to answer a folder trust prompt in a new worktree: ask | session
 trust: ask
-# Default timeout= for wait, in seconds.
+# Default timeout= for wait, in seconds (0 waits until settled).
 timeout: 540
 # Anything else, in plain text.
 context: |
@@ -272,7 +287,7 @@ context: |
 | `review` | Builds each reviewer's `cmd` the same way. |
 | `worktrees` | `always` gives every worker that edits files `worktree=true`. `parallel-writers` follows step 3 of [Run the work](#run-the-work). `never` starts every worker in the checkout, so the agent gives parallel writers disjoint files or runs them in order. |
 | `trust` | `ask` leaves every trust prompt to the user. `session` lets the agent answer a folder trust prompt in a new worktree with the agent's session-only option. See [Prompts](#prompts). |
-| `timeout` | Passes it as `timeout=` to every `wait`. |
+| `timeout` | Passes it as `timeout=` to every `wait` (`0` waits until workers settle; default `540`). |
 | `context` | Follows it while planning, as standing instructions from the user. |
 
 When a file has a key this table doesn't list, or a value outside the ones listed, the agent tells the user and ignores that value. When a file doesn't parse, the agent tells the user and ignores the file.
@@ -306,7 +321,7 @@ Init never starts a worker, and the agent doesn't commit the project file; the u
 3. **Isolate parallel writers.** Give each parallel worker that edits files `worktree=true`, unless the briefs give them disjoint files. Read-only workers can share a checkout. A saved `worktrees` value replaces this rule.
 4. **Start** every worker, with a `cmd` built from the saved `work` fields and the agent's own picks for the rest, and with the saved `placement` and `window_close` when there are any. Pass the [watchdog options](#watchdog) and keep the session, block, run directory and worker names. Announce the batch as progress with jobs, agents and models. If a launch fails, continue supervising the workers already started.
    - **Detached only:** hand off the names, session, run path and how to resume. Explain that the watchdog can alert but only the user can handle prompts while detached. Report only launch status, leave the workers open and stop here.
-5. **Immediately wait** with `op=wait names=one,two` for this batch and the saved `timeout=` if set. Omit `all=true` so a single prompt wakes you. If the shell tool yields a running command, continue that command to completion. Never start competing waits. Repeat steps 5–6 for every batch, including reviewers, until each worker has a result or a reported failure.
+5. **Immediately wait** with `op=wait names=one,two` (or omit `names` across a shared multi-wave `run=`) and `timeout=0` when supported in background shell execution, or the saved `timeout=` if set. Omit `all=true` so a single prompt wakes you. If the shell tool yields a running command, continue that command to completion. Never start competing waits, and after any timeout (`exit 5`) never end your turn without an active `op=wait` confirmed running. Repeat steps 5–6 for every batch, including reviewers, until each worker has a result or a reported failure.
 6. **Handle each result** before waiting again. Skip previously collected results. Answer prompts, and [acknowledge](#acknowledge-a-result) each inspected success and failure. Keep workers you replied to in the next wait until their new turns settle.
    - For `finished`, check the evidence against the brief. Use the current `expected` with `op=ack` and record acceptance or follow-up as described above. Keep the task open for a decision when needed.
    - `attention` with `kind=question`, or `done` without `out.md`: read `msg` and `screen` for the question. Answer it from the brief, the code or the conversation if you can. If the decision belongs to the user, ask them. Then `reply`, and wait again.

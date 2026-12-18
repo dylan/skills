@@ -89,6 +89,14 @@ local function is_dir(path)
   return run({ "test", "-d", path }).ok
 end
 
+local function is_reg_file(path)
+  return run({ "test", "-f", path }).ok
+end
+
+local function shell_quote(s)
+  return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
 local HOME = os.getenv("HOME") or ""
 local PWD = os.getenv("PWD") or HOME
 
@@ -739,9 +747,10 @@ local function heartbeat(targets)
   return interval
 end
 
-local function alert(m, reason)
+local function alert(m, reason, hint)
   local text = m.name .. ": " .. reason
-  print(os.date("%H:%M:%S") .. "  " .. text)
+  local line = hint and (text .. "  (" .. hint .. ")") or text
+  print(os.date("%H:%M:%S") .. "  " .. line)
   if not m.watch.notifications then return end
   -- Only fixed reasons and the validated worker name leave the terminal.
   if exists("/usr/bin/osascript") then
@@ -752,6 +761,26 @@ local function alert(m, reason)
   end
   io.write("\7")
   io.flush()
+end
+
+-- Sample cheap filesystem/git activity for silent headless workers at the
+-- stall-check cadence so commits or edited files count as progress.
+local function work_activity(m)
+  local out_size = -1
+  if m.out then
+    local f = io.open(m.out, "rb")
+    if f then
+      out_size = f:seek("end") or 0
+      f:close()
+    end
+  end
+  local git_part = ""
+  if m.cwd and (m.worktree or is_dir(m.cwd .. "/.git") or is_reg_file(m.cwd .. "/.git")) then
+    local head = rex.exec({ "git", "-C", m.cwd, "rev-parse", "--verify", "-q", "HEAD" })
+    local st = rex.exec({ "git", "-C", m.cwd, "status", "--porcelain" })
+    git_part = (head and head.ok and trim(head.stdout) or "") .. "|" .. (st and st.ok and st.stdout or "")
+  end
+  return tostring(out_size) .. "|" .. git_part
 end
 
 -- The worker owns its own Activity records. Only surface problems the
@@ -785,11 +814,12 @@ function ops.watch()
     if t.state ~= state then
       t.state, t.since, t.warned, t.sample_at = state, now, nil, nil
     end
-    local reason
+    local reason, hint
     if result == "failed" then reason = "worker failed"
     elseif result == "finished" then
       if not opts.detached and now - t.since >= opts.unattended_timeout then
         reason = "finished result not collected"
+        hint = "rex do rex-worker.lua op=list run=" .. shell_quote(RUN)
       end
     elseif result == "attention" then
       if s.kind == "permission" then reason = "permission requested"
@@ -798,13 +828,14 @@ function ops.watch()
         if not exists(m.out) and now - t.since >= opts.idle_timeout then reason = "idle without output" end
       elseif now - t.since >= opts.question_timeout then reason = "waiting for an answer" end
     elseif not result then
-      -- A fresh status is progress. Sample the screen occasionally for
-      -- quiet programs, including a final check at the stall deadline.
+      -- A fresh status is progress. Sample the screen and workspace activity
+      -- occasionally for quiet programs, including a final check at the stall deadline.
       local sig = model.observe(m, s).signature
       if sig ~= t.signature or not t.sample_at or now >= t.sample_at then
         local lines = screen(m, 12)
-        if sig ~= t.signature or lines ~= t.lines or not t.sample_at then
-          t.signature, t.lines, t.changed, t.warned = sig, lines, now, nil
+        local act = work_activity(m)
+        if sig ~= t.signature or lines ~= t.lines or act ~= t.activity or not t.sample_at then
+          t.signature, t.lines, t.activity, t.changed, t.warned = sig, lines, act, now, nil
         end
         local interval = math.max(1, math.min(30, math.floor(opts.stall_timeout / 3)))
         t.sample_at = now + interval
@@ -816,7 +847,7 @@ function ops.watch()
     end
     if reason and not t.warned then
       t.warned = true
-      alert(m, reason)
+      alert(m, reason, hint)
     end
     if not opts.detached then
       local id, stamp = (read_file(m.dir .. "/.waiting") or ""):match("^(%S+) (%d+)$")
@@ -825,7 +856,8 @@ function ops.watch()
         t.unattended = nil
       elseif not t.unattended and not result then
         t.unattended = true
-        alert(m, "no active wait from the orchestrator")
+        alert(m, "no active wait from the orchestrator",
+          "rex do rex-worker.lua op=wait timeout=0 run=" .. shell_quote(RUN) .. " names=" .. m.name)
       end
     end
     t.issue = nil
@@ -897,14 +929,33 @@ function ops.start()
   if #name > 32 then fail("name must be 32 characters or fewer: " .. name) end
   local cmd = str(A.cmd) or fail("start needs cmd=, the command line that starts the agent")
   if trim(cmd) == "" then fail("cmd is empty") end
-  local brief_text = str(A.brief)
-  if A.brief_file then
+  if A.brief ~= nil and A.brief_file ~= nil then
+    fail("pass either brief= or brief_file=, not both")
+  end
+  if A.brief ~= nil and type(A.brief) ~= "string" then
+    fail("brief must be a string; pass brief_file= for a file")
+  end
+  local brief_text = A.brief
+  if brief_text ~= nil then
+    local candidate = trim(brief_text)
+    if candidate ~= "" and not candidate:find("[\r\n]")
+        and (candidate:match("%.md$") or candidate:match("^[/~%.]") or (candidate:find("/") and not candidate:find("%s")))
+        and is_reg_file(abspath(candidate)) then
+      fail("brief= looks like an existing file (" .. candidate .. "); pass brief_file= instead")
+    end
+  end
+  if A.brief_file ~= nil then
     local p = abspath(str(A.brief_file))
     brief_text = read_file(p) or fail("can't read brief_file " .. p)
   end
   if not brief_text or trim(brief_text) == "" then
     fail("start needs brief= or brief_file= with the worker's brief")
   end
+  if A.worktree ~= nil and A.worktree ~= true and A.worktree ~= "true"
+      and A.worktree ~= false and A.worktree ~= "false" then
+    fail("worktree must be true or false (worktree=true creates <repo>-<name>; use cwd= for an existing folder)")
+  end
+  local use_worktree = A.worktree == true or A.worktree == "true"
   local cwd = abspath(str(A.cwd) or PWD)
   if not is_dir(cwd) then fail("cwd is not a directory: " .. cwd) end
   local placement = str(A.placement) or PLACEMENT
@@ -935,7 +986,7 @@ function ops.start()
     started_at = os.date("!%Y-%m-%dT%H:%M:%SZ"), placement = placement, window_close = window_close,
   }
   -- Optional git worktree, a sibling of the repository's top level.
-  if truthy(A.worktree) then
+  if use_worktree then
     local top = run({ "git", "-C", cwd, "rev-parse", "--show-toplevel" })
     if not top.ok then fail("worktree=true but " .. cwd .. " is not in a git repository") end
     top = trim(top.stdout)
@@ -1009,7 +1060,11 @@ local IDLE_GRACE = 3
 local SCREEN_SETTLE = 1
 
 function ops.wait()
-  local timeout = tonumber(A.timeout or 540) or fail("timeout must be a number of seconds")
+  local raw_timeout = A.timeout == nil and 540 or A.timeout
+  local timeout = tonumber(raw_timeout)
+  if not timeout or not (timeout >= 0) or timeout == math.huge then
+    fail("timeout must be a non-negative number of seconds")
+  end
   local want_all = truthy(A.all)
   local targets = pick_targets()
   local interval = heartbeat(targets)
@@ -1298,7 +1353,8 @@ function ops.list()
       if w.monitored and w.open then watcher = ensure_watch() break end
     end
   end
-  local summary = model.summary(db, scope)
+  local full_brief = truthy(A.brief)
+  local summary = model.summary(db, scope, { full_brief = full_brief })
   for _, key in ipairs({"tasks", "open_tasks", "uncertain", "cleanup"}) do array(summary[key]) end
   summary.run, summary.session_id, summary.workers = RUN, SID, out
   summary.pending, summary.watchdog_block = pending, watcher

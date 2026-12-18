@@ -1,5 +1,13 @@
 # Changelog
 
+## rex-workers v0.7.0 — 2026-12-18
+
+- Support `timeout=0` explicitly in `op=wait` (with safe validation rejecting `false`, `NaN`, `inf`, and negatives) and require active wait recovery after timeouts in `SKILL.md`.
+- Keep `op=list` and `op=resume` compact by omitting task briefs larger than 240 bytes by default in favor of UTF-8-safe `brief_summary`, `brief_bytes`, and `brief_file` (pass `brief=true` to include full briefs).
+- Add `headless-stream.py` to turn headless agent JSON streams into concise pane progress lines and OSC 7501 `working` / `done` / `error` status updates, and fold output-file / git-worktree activity into the watchdog's stall checks.
+- Reject non-boolean `worktree=` values before launching RPCs and catch regular-file paths mistakenly passed to `brief=` instead of `brief_file=`.
+- Include actionable recovery command hints in detached watchdog terminal alerts without altering desktop notifications or OSC records.
+
 ## rex-workers v0.6.1 — 2026-12-16
 
 - Hash worker results with Python so the skill no longer needs `openssl`.

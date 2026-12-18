@@ -172,7 +172,7 @@ review:                       # agent, model and effort for the review round
   effort: high
 worktrees: parallel-writers   # always | parallel-writers | never
 trust: ask                    # ask | session: session lets the agent answer a new worktree's trust prompt for this session only
-timeout: 540                  # default wait timeout, in seconds
+timeout: 540                  # default wait timeout, in seconds (0 waits until settled)
 context: |
   Use Codex to review anything in Rust.
 ```

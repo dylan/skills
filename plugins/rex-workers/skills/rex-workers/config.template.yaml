@@ -41,7 +41,7 @@
 # worktrees: parallel-writers
 # How to answer a folder trust prompt in a new worktree: ask | session (trust it for this session only)
 # trust: ask
-# Default timeout= for wait, in seconds.
+# Default timeout= for wait, in seconds (0 waits until settled).
 # timeout: 540
 # Standing instructions for planning, in plain text. No default.
 # context: |

@@ -555,6 +555,76 @@ read answer""")
         log = self.eventually(lambda: self.capture(watcher), lambda text: "active: no active wait" in text)
         self.assertNotIn("detached:", log)
         self.assertNotIn("off:", log)
+        self.assertIn("op=wait timeout=0", log)
+
+    def test_wait_zero_timeout_and_argument_validation(self):
+        watcher = self.start("forever", 'sleep 1; echo ok > "$REX_WORKER_OUT"')['watchdog_block']
+        self.assertIn("non-negative", self.reject("wait", "timeout=-1"))
+        self.assertIn("non-negative", self.reject("wait", "timeout=inf"))
+        args_file = Path(self.run_dir) / "bad-wait.json"
+        args_file.write_text(json.dumps({"op": "wait", "run": self.run_dir, "timeout": False}))
+        res = subprocess.run(
+            [*self.rex, "do", "-s", self.sid, "-b", self.bid, str(SCRIPT),
+             "--args", f"@{args_file}"],
+            capture_output=True, text=True, env=self.env, timeout=10,
+        )
+        self.assertEqual(res.returncode, 1, res.stderr + res.stdout)
+        self.assertIn("non-negative", res.stderr + res.stdout)
+
+        done = self.worker("wait", "names=forever", "timeout=0")
+        self.assertEqual(done["workers"][0]["result"], "finished")
+        self.assertIsNone(done.get("timed_out"))
+        self.ack(done["workers"][0])
+        self.assertNotIn("forever: no active wait", self.capture(watcher))
+
+    def test_list_compacts_long_briefs_unless_brief_true(self):
+        long_brief = "#   \n\n## Inspect large architecture diff\n" + ("details line\n" * 40)
+        self.worker("start", "name=compact", 'cmd=sleep 30', f"brief={long_brief}",
+                    f"cwd={self.run_dir}", "watchdog=false")
+        summary = self.worker("list")
+        task = summary["tasks"][0]
+        self.assertNotIn("brief", task)
+        self.assertEqual(task["brief_summary"], "Inspect large architecture diff")
+        self.assertEqual(task["brief_bytes"], len(long_brief.encode("utf-8")))
+        self.assertTrue(task["brief_file"].endswith("/brief.md"))
+
+        verbose = self.worker("list", "brief=true")
+        self.assertEqual(verbose["tasks"][0]["brief"], long_brief)
+        self.worker("close", "force=true")
+
+    def test_start_rejects_worktree_path_and_file_in_brief(self):
+        sample = Path(self.run_dir) / "sample-brief.md"
+        sample.write_text("# Task\nDo work\n")
+        self.assertIn("worktree must be true or false", self.reject(
+            "start", "name=bad-wt", "cmd=exit 0", "brief=ok",
+            f"cwd={self.run_dir}", f"worktree={self.run_dir}",
+        ))
+        self.assertIn("worktree must be true or false", self.reject(
+            "start", "name=bad-wt2", "cmd=exit 0", "brief=ok",
+            f"cwd={self.run_dir}", "worktree=1",
+        ))
+        self.assertIn("pass brief_file=", self.reject(
+            "start", "name=bad-brief", "cmd=exit 0", f"brief={sample}",
+            f"cwd={self.run_dir}", "watchdog=false",
+        ))
+        self.assertIn("not both", self.reject(
+            "start", "name=both-briefs", "cmd=exit 0", "brief=hi", f"brief_file={sample}",
+            f"cwd={self.run_dir}", "watchdog=false",
+        ))
+        # A directory name like "." or run_dir is NOT rejected as a brief file.
+        started = self.worker("start", "name=dir-brief", "cmd=exit 0", "brief=.",
+                              f"cwd={self.run_dir}", "watchdog=false")
+        self.assertEqual(started["name"], "dir-brief")
+
+    def test_out_file_growth_prevents_false_stall_alert(self):
+        watcher = self.start(
+            "quiet",
+            'sleep 1; echo step1 > "$REX_WORKER_OUT.tmp"; sleep 1; echo step2 >> "$REX_WORKER_OUT"; sleep 4',
+            "stall_timeout=2",
+        )["watchdog_block"]
+        time.sleep(2.5)
+        self.assertNotIn("no visible progress", self.capture(watcher))
+        self.worker("close", "force=true")
 
 
 if __name__ == "__main__":
