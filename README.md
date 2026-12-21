@@ -71,6 +71,19 @@ npx skills add dylan/skills --skill nato-name    # any agent
 
 The `/nato-name` skill lists every NATO reporting name (Flanker, Akula, Atoll, Kitchen and so on) that the current directory doesn't already use, and offers the first one. Because the list is alphabetical, it offers A-names first and moves to the next letter as you use them up. Ask for a letter to filter the list.
 
+## sitrep
+
+Gets you back into paused work in a 15-second read, or tells you it's no longer needed.
+
+```sh
+/plugin install sitrep@dylan    # Claude Code
+npx skills add dylan/skills --skill sitrep    # any agent
+```
+
+Run `/sitrep` or say "catch me up" in an old thread. The skill recovers the goal and loose ends, then checks them against the current state: the default branch, live reviews and builds, or whatever documents and deadlines the work depends on. It gives one of five verdicts (done, drop, waiting, rethink or continue) and a short report ending in one recommended action. It works for research and writing as well as code.
+
+Catching up changes nothing. The skill closes, pushes or cleans up only what you agree to after reading the report.
+
 ## c64
 
 A Commodore 64 demoscene optimizer and hardware reference for any C64 project and toolchain: hand-written assembly (ca65, ACME, KickAssembler, 64tass, DASM), C through cc65 or llvm-mos, or Zig through zig-mos.

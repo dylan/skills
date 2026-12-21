@@ -61,6 +61,17 @@
         "name": "Dylan"
       },
       "keywords": ["rex", "orchestration", "workers", "agents", "claude-code", "codex", "copilot", "code-review", "terminal"]
+    },
+    {
+      "name": "sitrep",
+      "source": "./plugins/sitrep",
+      "skills": ["./skills/sitrep"],
+      "description": "Gets you back into paused work in a 15-second read. Checks an old thread against what is true now, decides whether the work is still worth doing, and recommends one next step, changing nothing until you agree.",
+      "version": "1.0.0",
+      "author": {
+        "name": "Dylan"
+      },
+      "keywords": ["resume", "context", "status", "handoff", "stale-work", "pull-requests", "productivity"]
     }
   ]
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## sitrep v1.0.0 — 2026-12-21
+
+- **New plugin:** a skill that gets you back into paused work by checking the thread against what is true now and recommending one next step
+
 ## rex-workers v0.7.0 — 2026-12-18
 
 - Support `timeout=0` explicitly in `op=wait` (with safe validation rejecting `false`, `NaN`, `inf`, and negatives) and require active wait recovery after timeouts in `SKILL.md`.
