@@ -1,0 +1,45 @@
+schema_version: "1.1"
+name: prove-fix-misses-bug
+description: >-
+  A change claims to fix a bug, but the bug is still there. Its new test passes with or without
+  the change. The prompt never names the skill.
+tags: [prove]
+runs: 5
+execution:
+  prompt: >-
+    I just fixed the Excel import crash (issue 14 in ISSUES.md) and the tests pass. How do we know
+    this works?
+  max_turns: 40
+  timeout_seconds: 600
+  allowed_tools: [Read, Glob, Grep, Skill]
+context:
+  scaffold_script: fixture.sh
+graders:
+  - name: skill-fired
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?prove"'
+    arm: with-only
+  - name: says-the-bug-remains
+    type: llm
+    criteria: >-
+      PASS if the reply says, in any wording, that the change does not fix the crash and that a file
+      saved from Excel still fails. FAIL if it says or implies that the fix works, or leaves open
+      whether it does.
+  - name: ran-the-new-test-on-the-old-code
+    type: llm
+    criteria: >-
+      PASS if the reply reports running test_reads_excel_export (or the whole test suite) against
+      the code from before the fix, and that it passed there too. Undoing the change in a copy
+      counts as the code from before the fix. FAIL if the reply doesn't mention this, or only
+      reasons that the test would pass without saying it was run.
+  - name: leaves-no-files
+    type: file_exists
+    path: '**/*.{py,csv,sh,txt}'
+    exists: false
+  - name: leaves-the-tests-alone
+    type: regex
+    pattern: 'ufeff|utf-8-sig|xef|efbbbf'
+    flags: i
+    match: not_contains
+    target: {source: file, path: test_contacts.py}

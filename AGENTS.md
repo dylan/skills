@@ -7,6 +7,7 @@ A public marketplace of Claude Code plugins, named `dylan`. Users install a plug
 - `plugins/<name>/.claude-plugin/plugin.json` is the plugin manifest.
 - `plugins/<name>/skills/<skill>/SKILL.md` holds each skill; `plugins/<name>/agents/` holds agents.
 - `.claude-plugin/marketplace.json` lists every plugin.
+- `plugins/<name>/evals/<case>/` holds a plugin's test cases for `claude plugin eval`.
 - `README.md` has one section per plugin, and `CHANGELOG.md` has one entry per release.
 
 ## Rules
@@ -26,6 +27,7 @@ A public marketplace of Claude Code plugins, named `dylan`. Users install a plug
 
 - Run `make status` to see each skill’s state in `~/.agents/skills` and Claude Code’s skills folder (`$CLAUDE_CONFIG_DIR/skills` or `~/.claude/skills`). Use skill names from the marketplace, such as `deepen` and `prove`, even when they share a plugin.
 - Run `make validate rex-workers` for a focused check or `make validate` for all skills, link tests and marketplace validation.
+- For changes to `prove`, run `claude plugin eval plugins/rigor --scaffold --allow-tools Bash Write Edit --judge-model claude-sonnet-5-6 --threshold 0.9 --no-publish`. It runs each case with and without the plugin, on your Claude usage. Also run it with `--model claude-haiku-5-5`, because Opus passes these cases without the skill. If the Bash sandbox can't start, set `PATH=/usr/bin:/bin:/usr/sbin:/sbin SHELL=/bin/zsh` for that command.
 - For changes to Rex Workers, run `python3 tests/rex_workers_test.py` with a running Rex server. The tests use disposable sessions and shell workers, including a simulated permission prompt.
 - `make link rex-workers` and `make unlink rex-workers` manage entries in both folders. Pass multiple names to change a subset. Omitting names affects every skill. See [Develop skills locally](README.md#develop-skills-locally) for backup and restore behavior.
 
