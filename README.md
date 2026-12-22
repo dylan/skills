@@ -121,13 +121,15 @@ npx skills add dylan/skills --skill deepen    # any agent
 npx skills add dylan/skills --skill prove    # any agent
 ```
 
-The `/narrow` skill cuts a sprawling prompt down to the question that matters. It names the real question, what the professional would refuse to do, what can be cut or deferred, and the smallest result that would settle the question. The rewritten prompt ends with a list of everything deferred, so you can see every cut.
+`/narrow`, `/range` and `/deepen` start by reading what the task touches, so the result names real files and tools instead of guesses. Each opens with one line on what it thinks you want, gives you a short prompt to run and asks before running it. Ask a question instead of giving a task, and you get an answer instead of a prompt. Tell them to apply the result, and they run it without asking.
 
-The `/range` skill asks what the task should make possible and who in another field faces the same decision. It shows how each proposed approach fits the task, what it changes and where it breaks. It offers one prompt you can run now, keeping your original approach when it fits best.
+The `/narrow` skill cuts a sprawling request down to the question that matters and the smallest result that would settle it. It can cut anything you asked for except your constraints, and the prompt ends with a list of every cut, so you can put any of them back.
 
-The `/deepen` skill rewrites a prompt so the work goes deeper without growing. It names the professional whose standards apply and answers four questions as that person: what they would do that the prompt doesn't ask for, the rawest material they would start from, the methods and tools they would use, and a check outside you and the agent that would show the result is right. It then rewrites the prompt to ask for exactly that, and offers to run it.
+The `/range` skill asks what the task should make possible and who in another field faces the same decision. It picks one approach, says why it wins and where it breaks, and gives each alternative one line. You choose between its version and your original. Its moves draw on *The Art of Innovation* by Tom Kelley and Jonathan Littman, Edward de Bono's lateral thinking, and Felix Rieseberg's *How to be more ambitious: a tutorial for humans with models*.
 
-The `/prove` skill tests finished work. It splits a result into testable claims and picks a check for each that can fail: running the code, taking a measurement, a known-answer case or the primary source. It writes down each pass condition before running the check. When the claim is that something was fixed, the check must also fail on the version before the fix. Each claim comes back passed, failed or unverified, and a check that didn't run never counts as a pass. It leaves fixes to you.
+The `/deepen` skill makes the work more rigorous without making it bigger. It asks what a professional whose standards apply would do that you didn't ask for, the raw material they would start from, the methods and tools they would use, and which check outside you and the agent would show the work is on track. When a request holds several separate deliverables, it deepens the one the rest depend on and suggests `/narrow`.
+
+The `/prove` skill tests finished work. It splits a result into testable claims and picks a check for each that can fail: running the code, taking a measurement, a known-answer case or the primary source. It writes down each pass condition before running the check. When the claim is that something was fixed, the check must also fail on the version before the fix. Each claim comes back passed, failed or unverified, and a check that didn't run never counts as a pass. It cleans up after itself and leaves fixes and new tests to you.
 
 ## rex-workers
 

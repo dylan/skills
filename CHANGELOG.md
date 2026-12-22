@@ -1,5 +1,17 @@
 # Changelog
 
+## rigor v1.2.0 — 2026-12-22
+
+- `narrow`, `range` and `deepen` read the files, docs and tools a task touches before rewriting it, and mark anything they didn't check
+- Each opens with one line on what it thinks you want, puts the result before the reasoning and keeps the prompt under 200 words, or twice the original's length if that's longer
+- Give them a question and they answer it instead of writing a prompt. They run the result without asking when you already said to
+- `narrow` can cut any deliverable, even one you asked for outright, but never a constraint
+- `deepen` and `range` work on one deliverable when a request holds three or more, and suggest `narrow`
+- `range` can add a second approach when it fixes where the first one breaks, and gives each alternative one line
+- `prove` now loads for questions such as "is it safe to close this?", which smaller models used to answer without it
+- `prove` deletes every test it writes and offers to add one worth keeping. Its reports are shorter
+- Add evals for `prove` in `plugins/rigor/evals`, for `claude plugin eval`
+
 ## rex-workers v0.8.0 — 2026-12-22
 
 - **Unmaintained:** this is the last planned version. It gets no more features or fixes.
