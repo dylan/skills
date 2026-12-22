@@ -1,6 +1,6 @@
 ---
 name: deepen
-description: Deepens a task prompt before it runs. It names what a top professional in the field would do that the prompt doesn't ask for, the rawest material they would start from, the methods and tools they would use, and a check outside the model and the user that would show the result is right. Then it rewrites the prompt to ask for exactly that. Use when the user runs /deepen, asks to deepen, sharpen or level up a prompt or task, asks how an expert would approach something, or wants expert-grade work rather than a longer answer.
+description: Use for /deepen, or when asked to deepen, sharpen or level up a prompt or task, or how an expert would approach it. Also use when the user wants expert-grade work rather than a longer answer. Rewrites the prompt around the steps, raw sources, methods and outside checks a top professional in the field would use, without making the task bigger.
 argument-hint: <the prompt or task to deepen>
 ---
 
