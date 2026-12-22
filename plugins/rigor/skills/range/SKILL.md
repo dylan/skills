@@ -1,6 +1,6 @@
 ---
 name: range
-description: Rewrites a task prompt before the work starts. It traces the task to its purpose, looks for methods in fields that face the same problem, and tests which approach fits. Use when the user runs /range, asks to reframe a task, bring in another field or discipline, think laterally, look at the bigger picture or the goal behind a task, or find a more novel approach.
+description: Use for /range, or when asked to reframe a task, think laterally, bring in another field or find a more novel approach. Also use when the user asks about the bigger picture or the goal behind a task. Traces the task to its purpose, tests methods from fields that face the same problem, and rewrites the prompt around the one that fits.
 argument-hint: <the prompt or task to reframe>
 ---
 

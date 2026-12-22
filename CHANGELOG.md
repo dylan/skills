@@ -1,5 +1,11 @@
 # Changelog
 
+## rigor v1.1.1 — 2026-12-22
+
+- When the claim is that something was fixed, `prove` also runs the check on the version before the fix. It must fail there and pass after, or the claim stays unverified
+- `prove` deletes the tests, scripts and worktrees it made, keeps a new test only if it meets the project's rules for tests, and reports which it kept
+- All four skill descriptions start with their triggers, so an agent that shortens its skill list still sees them
+
 ## sitrep v1.0.0 — 2026-12-21
 
 - **New plugin:** a skill that gets you back into paused work by checking the thread against what is true now and recommending one next step

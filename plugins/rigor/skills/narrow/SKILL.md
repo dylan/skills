@@ -1,6 +1,6 @@
 ---
 name: narrow
-description: Cuts a task prompt down to the question that matters before it runs. It names the real question behind the prompt, what a top professional in the field would refuse to do, what can be cut or deferred, and the smallest result that would settle the question. Then it rewrites the prompt to ask for only that and lists what it cut. Use when the user runs /narrow, asks to scope down, focus, trim or simplify a task, says a request is too big or sprawling, or asks what really matters in it.
+description: Use for /narrow, or when asked to scope down, focus, trim or simplify a task, or what really matters in it. Also use when the user says a request is too big or sprawling. Rewrites the prompt to ask only for the real question and the smallest result that settles it, and lists what it cut.
 argument-hint: <the prompt or task to narrow>
 ---
 
