@@ -18,6 +18,7 @@ A public marketplace of Claude Code plugins, named `dylan`. Users install a plug
 - **Add a `CHANGELOG.md` entry for every version bump**, newest first, headed `## <plugin> v<version> — <YYYY-MM-DD>`. A new plugin's first bullet is `**New plugin:** <what it is>`.
 - **Add a `README.md` section for every new plugin**, with a summary, the install command and a paragraph on each skill or agent.
 - **Run `claude plugin validate .` before committing.** It should pass with no warnings.
+- **Leave `rex-workers` alone unless the user asks for a change to it.** It is unmaintained, and its README section and plugin description say so.
 - **Use LF line endings.** `.gitattributes` enforces them; a CRLF file shows up as a whole-file diff.
 - **Never commit secrets or private data.** The repository is public: no API keys, tokens, `.env` files, personal information or internal URLs.
 
