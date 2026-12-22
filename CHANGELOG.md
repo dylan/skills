@@ -1,5 +1,14 @@
 # Changelog
 
+## rex-workers v0.8.0 — 2026-12-22
+
+- **Unmaintained:** this is the last planned version. It gets no more features or fixes.
+- Give reviewers a fixed brief, `review-brief.template.md`, with defined severities, a verdict and finding IDs that stay the same across rounds.
+- Stop reviewing after three rounds unless the user asks for more. Running out of rounds never counts as approval.
+- Limit later rounds to open findings and the code changed since the last one. Leave optional findings as follow-ups.
+- Stop and ask the user when review fixes grow the diff by more than 50 lines or a quarter, whichever is larger, or reach files outside the brief's scope.
+- Start the skill description with its triggers, so an agent that shortens its skill list still sees them.
+
 ## rigor v1.1.1 — 2026-12-22
 
 - When the claim is that something was fixed, `prove` also runs the check on the version before the fix. It must fail there and pass after, or the claim stays unverified

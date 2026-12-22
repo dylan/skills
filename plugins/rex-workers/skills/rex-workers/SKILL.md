@@ -1,6 +1,6 @@
 ---
 name: rex-workers
-description: "Runs coding agents such as Claude Code, Codex and Copilot as interactive workers in Rex terminals from inside a Rex terminal, each in a minimized floating pane over the agent's window or in its own background tab. The agent writes a brief per job, starts each worker with its own command line, follows the status the workers report through Rex events, answers their questions and prompts by typing into their terminals, arranges independent review when requested, and closes the workers when done. Use when the user asks to hand work to workers, fan out or parallelize jobs, get a second agent's review, run another agent in the background, or orchestrate agents in Rex, and when the user says \"rex workers init\", \"/rex-workers init\" or \"set up rex-workers\" to save their preferences."
+description: Use when asked to hand work to workers, fan out or parallelize jobs, or get a second agent's review. Also use to run another agent in the background, to orchestrate agents in Rex, or to save preferences with "rex workers init", "/rex-workers init" or "set up rex-workers". Runs coding agents such as Claude Code, Codex and Copilot as interactive workers in Rex terminals from a brief per job, follows their status, answers their questions, collects their results and closes them. Needs to run inside a Rex terminal.
 argument-hint: <the work to split across workers>
 ---
 
@@ -348,11 +348,28 @@ Agents ask before they trust a new folder, run a hook, or take an action their p
 
 When the user or project calls for independent review, assign it to a fresh worker. The saved `review` fields set its agent, model and effort. Without them, prefer a different agent when one is installed, since it catches different things; a fresh session of the same agent also works.
 
-- Point it at the diff (`git diff <base>...<branch>` in the worktree, or the changed files) and the spec or brief the author worked from.
-- Ask for findings only: each with file, line, what's wrong, and a concrete fix, ranked by severity. Ask it to say plainly when it finds nothing.
-- For a large change, split the review by concern into parallel reviewers, such as API, call sites and visuals, as long as each has a clear area.
+**Write the brief** from `review-brief.template.md`, next to this file. Copy it, fill in every `<...>` and pass the copy as `brief_file=`. It defines the severities and the result format, so findings from different reviewers can be compared.
 
-Then merge the findings yourself: drop duplicates and anything the code disproves, and verify each remaining one before acting. Send the real findings to the author with `reply` when its context helps, or to a new worker that fixes them. Review once more after a fix only if the fix was substantial.
+- For the base commit, use `git merge-base HEAD <target branch>`, which keeps commits that landed later out of the diff.
+- Run the project's checks first and fix what they catch. A reviewer's time is wasted on failures a command can find.
+- For a large change, split the review by concern into parallel reviewers, such as API, call sites and visuals, as long as each has a clear area. Together they make one round. Give each its own ID prefix, such as `api-1`.
+- Record `git diff --shortstat <base commit>` before the first round.
+
+**Handle each round's findings** yourself. Verify each one against the code before acting. Drop duplicates and anything the code disproves, and set each severity from the template's definitions, whatever label it arrived with.
+
+- **must-fix and should-fix:** send them to the author with `reply` when its context helps, or to a new worker. Ask for the smallest fix, and prefer removing or narrowing code to adding it.
+- **optional:** don't fix these. List them for the user as follow-ups.
+
+**Stop and ask the user when the fixes outgrow the change.** After each set of fixes, compare `git diff --shortstat <base commit>` with the first record. If review fixes added more than 50 changed lines or a quarter of the original diff, whichever is larger, or touched a file outside the brief's scope, start no more fixes. Each fix looks cheap alone, and together they become a change nobody asked for.
+
+**Run another round only if behavior changed to fix a must-fix or should-fix finding.** Acknowledge the reviewer's result without a disposition, then `reply` to the same reviewer. If its terminal is gone, give a new one the original brief and the message. The message lists each earlier finding by ID as fixed, with the files changed, or declined, with the evidence. Ask the reviewer to check only those findings and the code changed since its last round, and to mark each ID `resolved` or `open` with a reason.
+
+**Finish** in one of two ways:
+
+- **Approved:** the latest round covers the current behavior, and no must-fix or should-fix finding is open.
+- **Not approved:** three rounds ran without approval, or you stopped because the fixes outgrew the change. Continue only if the user asks. Give both sides of each open finding in two or three lines, name any fix no reviewer has seen, and let the user decide. Running out of rounds is never approval.
+
+Report the number of rounds, the outcome, the size of the diff before and after review, and the findings declined or left as follow-ups.
 
 ## Nested workers
 
