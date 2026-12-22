@@ -194,3 +194,7 @@ context: |
 ```
 
 Any worker can also start workers of its own, one level down, and hand back one rollup: results, changes, decisions, review findings and anything still open. The script caps the depth there, and closing a worker also closes whatever it started. Worker names are plain descriptions of the job; nothing depends on them.
+
+## License
+
+[MIT](LICENSE)
