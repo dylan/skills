@@ -131,6 +131,23 @@ The `/deepen` skill makes the work more rigorous without making it bigger. It as
 
 The `/prove` skill tests finished work. It splits a result into testable claims and picks a check for each that can fail: running the code, taking a measurement, a known-answer case or the primary source. It writes down each pass condition before running the check. When the claim is that something was fixed, the check must also fail on the version before the fix. Each claim comes back passed, failed or unverified, and a check that didn't run never counts as a pass. It cleans up after itself and leaves fixes and new tests to you.
 
+## vet
+
+Gets a second opinion from another vendor's model, and tests what it says before you act on it.
+
+```sh
+/plugin install vet@dylan    # Claude Code
+npx skills add dylan/skills --skill vet    # any agent
+```
+
+Run `/vet` to review your current changes, or name a plan, document or question. The skill sends a brief to one model from a different vendor, without your agent's opinion in it. Your agent then tests every finding and marks it confirmed, rejected or open, with the evidence. Ask for several models and it uses up to three, each from a different vendor. None sees another's answer, and two of them agreeing doesn't count as evidence. A reviewer that fails or times out is reported as no answer, never as approval.
+
+One reviewer is the default because more add little. On six real bugs from an open-source project, one reviewer found four, three runs of the same model found the same four, and three vendors found five. Six bugs is a small sample, so ask for more reviewers when a mistake would be costly.
+
+The reviewers can't edit files, and nothing changes unless you ask for fixes. Say `/vet fix` and the agent fixes the confirmed findings, then asks for a check of only those fixes. It stops after three rounds, or earlier if the fixes start to outgrow the change.
+
+The skill works from any agent, and any agent can be a reviewer if it can run a single prompt with file writes blocked. It uses what you already have installed and signed in. Tested commands for Antigravity, Claude Code, Codex and Copilot come with it, and it checks that any other agent really can't write files before using it. Your work goes to each vendor it uses, under your account with them, and your agent names the models before it starts. To rule out a vendor for a project, say so in the project's agent instructions.
+
 ## rex-workers
 
 > [!WARNING]

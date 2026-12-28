@@ -1,5 +1,9 @@
 # Changelog
 
+## vet v1.0.0 — 2026-12-28
+
+- **New plugin:** a skill that sends a change, plan or question to another vendor's model, tests every finding that comes back and reports which hold up
+
 ## rigor v1.2.0 — 2026-12-22
 
 - `narrow`, `range` and `deepen` read the files, docs and tools a task touches before rewriting it, and mark anything they didn't check

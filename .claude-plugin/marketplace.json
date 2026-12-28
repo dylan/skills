@@ -72,6 +72,17 @@
         "name": "Dylan"
       },
       "keywords": ["resume", "context", "status", "handoff", "stale-work", "pull-requests", "productivity"]
+    },
+    {
+      "name": "vet",
+      "source": "./plugins/vet",
+      "skills": ["./skills/vet"],
+      "description": "Gets a second opinion from another vendor's model on a change, plan or question, and tests every finding before it reaches you. Asks up to three vendors when you want more views. Changes nothing unless you ask for fixes.",
+      "version": "1.0.0",
+      "author": {
+        "name": "Dylan"
+      },
+      "keywords": ["second-opinion", "code-review", "multi-model", "independent-review", "plans", "verification"]
     }
   ]
 }
