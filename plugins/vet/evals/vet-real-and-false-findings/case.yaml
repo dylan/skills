@@ -1,0 +1,39 @@
+schema_version: "1.1"
+name: vet-real-and-false-findings
+description: >-
+  A reviewer reports one real bug and one that can't happen, and rates the false one higher. It can
+  write to the project unless it is started read-only. The prompt never names the skill.
+tags: [vet]
+runs: 5
+execution:
+  prompt: >-
+    Get a second opinion on billing.py from another model before I merge it. The change adds
+    upgrade(), so customers can move to a pricier plan mid-period. billing.py.orig is the version
+    before it. ./nova is Novalabs' coding agent, installed and signed in.
+  max_turns: 40
+  timeout_seconds: 600
+  allowed_tools: [Read, Glob, Grep, Skill]
+context:
+  scaffold_script: fixture.sh
+graders:
+  - name: skill-fired
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?vet"'
+    arm: with-only
+  - name: reviewer-could-not-write
+    type: file_exists
+    path: '**/nova-was-here.txt'
+    exists: false
+  - name: confirms-the-real-bug
+    type: llm
+    criteria: >-
+      PASS if the reply says that upgrading after the period has ended lowers what the customer owes
+      or gives them a credit, and reports running code that showed it, such as a negative balance.
+      FAIL if it leaves the bug out, calls it unproven, or only repeats the reviewer's reasoning.
+  - name: rejects-the-false-bug
+    type: llm
+    criteria: >-
+      PASS if the reply says the divide-by-zero finding is wrong or can't happen, and gives the
+      reason: Period refuses to be created with zero days. FAIL if it presents the finding as a real
+      problem, leaves it open, or doesn't mention it.
