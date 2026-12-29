@@ -148,6 +148,44 @@ The reviewers can't edit files, and nothing changes unless you ask for fixes. Sa
 
 The skill works from any agent, and any agent can be a reviewer if it can run a single prompt with file writes blocked. It uses what you already have installed and signed in. Tested commands for Antigravity, Claude Code, Codex and Copilot come with it, and it checks that any other agent really can't write files before using it. Your work goes to each vendor it uses, under your account with them, and your agent names the models before it starts. To rule out a vendor for a project, say so in the project's agent instructions.
 
+## rex-conductor
+
+Splits work into reviewable commits and hands each one to an agent in its own [Rex](https://www.superlogical.com/rex) tab. You approve each result before it's committed.
+
+```sh
+/plugin install rex-conductor@dylan    # Claude Code
+npx skills add dylan/skills --skill conduct    # any agent
+npx skills add dylan/skills --skill plan-handoffs    # any agent
+npx skills add dylan/skills --skill start-handoff    # any agent
+npx skills add dylan/skills --skill simplify    # any agent
+npx skills add dylan/skills --skill commit-handoff    # any agent
+npx skills add dylan/skills --skill challenge-pr    # any agent
+```
+
+It needs a Rex terminal, `jq`, [`hunk`](https://github.com/modem-dev/hunk) for the diffs and at least one coding agent, such as Claude Code, Codex or Antigravity. Run `/conduct` with the work you want done. You step in at three points:
+
+1. **Approve the plan.** It lists each handoff, what it ships, what it waits for, and its agent and model.
+2. **Approve each handoff.** Its tab has the agent on the left and its diff on the right, updating as it works. To ask for changes, tell the lead agent or press `c` in the diff to leave a comment.
+3. **Say when to push.** Nothing is pushed until you do.
+
+Between those, the lead agent answers routine questions, starts follow-ups and keeps an inbox of what needs you. Agents never commit. Each one works in its own Git worktree and leaves its changes unstaged. Approved work stacks on one new branch, so your own checkout isn't touched.
+
+The inbox is a pane beside the lead agent, so nothing you need to act on scrolls away. Questions and problems that hold up an agent come first, then work that's ready to review. Use the mouse or the keyboard to pick an answer or write your own, then send it. `o` jumps to the item's tab. Items are saved with the run, so closing the pane loses nothing. You can still answer in the conversation instead.
+
+The pane is a Rex custom block, which needs Rex 1.1.0 (in preview as of December 2026) and may change, because Rex hasn't documented custom blocks yet. The first time, `/conduct` asks before adding it to your Rex config: one line in `init.lua`, plus a `conductor` folder beside it. To remove it, delete both and run `rex config reload`. Without it, the inbox stays in the conversation.
+
+`/conduct` uses four other skills: `plan-handoffs`, `start-handoff`, `simplify` and `commit-handoff`. You can also run `/simplify` on any diff yourself. Installed with `npx skills`, it replaces the `/simplify` that comes with Claude Code. The other three stay out of Claude Code's `/` menu.
+
+| Skill | What it does |
+|---|---|
+| `plan-handoffs` | Splits work into commits that build on each other, and marks which can be done at the same time |
+| `start-handoff` | Makes the worktree, writes the brief and opens the tab |
+| `simplify` | Looks for ways to end up with less code. Every handoff gets this pass before you see it |
+| `commit-handoff` | Commits an approved handoff with a plain English message, runs the tests, then closes the tab |
+| `challenge-pr` | Reviews a pull request or branch by trying to prove it wrong |
+
+Run `/challenge-pr` with a pull request or branch, with or without a run. It checks a copy, so your checkout isn't touched. It tests what the change could break, measures its performance claims and looks for improvements it missed. The report marks each finding as confirmed by running it or likely from reading the code. It never edits the pull request or comments on it.
+
 ## rex-workers
 
 > [!WARNING]
