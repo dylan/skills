@@ -1,5 +1,9 @@
 # Changelog
 
+## rex-workers removed — 2026-12-29
+
+- **Removed:** `rex-workers` was no longer maintained. `rex-conductor` is a new take on running agents in Rex, not a drop-in replacement. The last version is in the Git history at `5358ecd`
+
 ## rex-conductor v1.0.0 — 2026-12-29
 
 - **New plugin:** `conduct` runs work as handoffs to agents in Rex tabs, each with a live diff beside it, and commits the ones you approve. What needs you stays in an inbox pane beside the lead agent. It loads `plan-handoffs`, `start-handoff`, `simplify` and `commit-handoff`. You can also run `simplify` on its own
