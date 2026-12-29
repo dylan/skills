@@ -26,9 +26,9 @@ From this checkout, run `make link` with Python 3.9+ and Make. It links each mar
 Pass one or more skill names after any command. Omit names to operate on all skills. Unknown names stop the whole batch before any links change.
 
 ```sh
-make link rex-workers
+make link vet
 make status deepen prove
-make validate rex-workers
+make validate vet
 make unlink deepen prove
 ```
 
@@ -185,72 +185,6 @@ The pane is a Rex custom block, which needs Rex 1.1.0 (in preview as of December
 | `challenge-pr` | Reviews a pull request or branch by trying to prove it wrong |
 
 Run `/challenge-pr` with a pull request or branch, with or without a run. It checks a copy, so your checkout isn't touched. It tests what the change could break, measures its performance claims and looks for improvements it missed. The report marks each finding as confirmed by running it or likely from reading the code. It never edits the pull request or comments on it.
-
-## rex-workers
-
-> [!WARNING]
-> **Unmaintained.** v0.8.0 is the last planned version, with no more features or fixes to come. It still installs, but an update to Rex or to a worker's agent could break it.
-
-Run coding agents such as Claude Code, Codex and Copilot in [Rex](https://www.superlogical.com/rex). Your current conversation coordinates the work. Workers start in minimized floating panes or background tabs. You can answer them directly or let the coordinator handle questions, collect results and arrange independent review when requested.
-
-```sh
-/plugin install rex-workers@dylan    # Claude Code
-npx skills add dylan/skills --skill rex-workers    # any agent
-```
-
-The skill needs a reachable Rex server, the `rex` CLI, Python 3.9+ with standard-library SQLite and each worker's agent on the PATH. It was tested with Rex 1.0.1 on macOS, with Claude Code, Codex and Copilot as workers.
-
-When you ask to run workers, the agent loads the installed `rex` skill (or reads `rex skill show`) and checks server access from the shell it will use. A shared process can inherit another pane's ID. If the intended session or pane is unclear, the agent asks you to choose before starting workers. A sandbox that blocks the Rex socket stops the run before any workers or worktrees are created. This works the same way for plugin and standalone installs and adds no startup hooks.
-
-The `rex-workers` skill drives `rex-worker.lua`, a script it runs with `rex do`. Each worker is an ordinary interactive agent session, started in its own terminal from a command line the orchestrator builds from the agent, model and effort you saved, or that it picks to fit the job. The agents report their own state through Rex's Program Status Protocol (OSC 7501): working, done, waiting on a question or a permission, or failed. The script follows Rex events and rechecks terminal status and output files every two seconds during a wait.
-
-The orchestrator supervises workers by default. It announces the launch, waits for the first worker that needs attention or finishes, and checks the results and handles cleanup. Ask the same agent or a new conversation to resume a run. It checks live terminals and results and restores missing monitoring without relaunching the workers. With `execution: detached`, you take over monitoring after launch. The watchdog keeps listening even if the orchestrator returns.
-
-A task can outlive its worker. The coordinator can accept a result or record follow-up in the same acknowledgement. Open tasks survive terminal closure and session loss. A returning coordinator can find them with `op=runs` and `op=resume`. See [recovery and ownership](plugins/rex-workers/skills/rex-workers/SKILL.md#resume-a-run).
-
-The local SQLite catalog has a 32 MiB ceiling. [Completed history rotates automatically](plugins/rex-workers/skills/rex-workers/SKILL.md#local-state-and-retention) after at most 24 batches or 64 MiB. Unfinished work is protected. Capacity pressure pauses new launches. Copy deliverables out of worker directories before accepting them. Finish older v0.5 runs using the previous version.
-
-The first monitored worker starts one **Rex watchdog** per run in a detached terminal. It runs in the background without adding a visible tab or pane. It alerts on permissions, sign-in requests and failures, unanswered questions (30 seconds), idle workers without output (60 seconds), missing supervision or uncollected results (60 seconds) and unchanged status and screen output (10 minutes). Detached runs skip the missing supervision and collection reminders. An alert is a reason to check the pane. The watchdog never answers prompts or restarts the orchestrator.
-
-Alerts are logged in the detached terminal and use macOS notifications on the Rex host when available, with a terminal bell as fallback. The watchdog also publishes outstanding issues in its own Rex Activity record. Set `watchdog.notifications: false` to silence notifications and bells or `watchdog.enabled: false` to opt out. Close the monitored workers to end the watcher. Ask the agent to read the log with `rex capture` using the `watchdog_block` ID from `op=list`, or to restart a missing watcher with `op=watchdog`.
-
-For Codex workers and reviewers, `codex.sandbox` sets `--sandbox` and `codex.approval` sets `--ask-for-approval`. Omit them to keep your CLI defaults. With `approval: never`, a sandbox denial fails without asking for permission. Detached execution leaves permissions unchanged.
-
-By default each worker runs in a floating pane over the orchestrator's window, minimized to a chip, and Rex's tab popover lists it with the agent's own status. With `placement: windows` it gets its own background tab instead.
-
-When a worker asks something or shows a prompt, `wait` returns with the question and the end of its screen; the orchestrator answers it or asks you, then types the answer into the worker's terminal, and the worker carries on in the same session. You can move a worker or answer it directly. The skill follows the block in its current location and checks for a changed status before sending native paste and key events. It never answers a trust or permission prompt on its own. The agent can restore a worker's floating pane when you want to watch it, and minimize it again. With `window_close: manual`, closing a worker leaves its tab or floating pane open for you to read, keep talking to, and close yourself. Parallel workers that write code can each get their own git worktree. The skill also covers writing a brief a worker can follow and running a review with a fresh agent. A review stops after three rounds, or earlier if its fixes start to outgrow the change, and hands anything unresolved to you.
-
-You can save your choices in YAML so the agent stops asking: your defaults in `~/.config/rex-workers/config.yaml`, and a project's choices in `.rex-workers.yaml` at its repository root, which a team can commit. The agent reads both before it plans, and the project file's keys win. Every key is optional. When the agent asks you one of these choices, it offers to save your answer, and saves only if you say yes. Say "rex workers init" and the agent asks whether to save to the project or your defaults, walks through supervision, optional Codex permissions, placement, closing, worktrees, trust, the timeout and any context, writes the file from `config.template.yaml` and shows it to you. Init doesn't ask about `work` or `review`: set them by hand, or tell the agent which agent, model or effort to use and it offers to save what you named. Every field in them is optional, and the agent picks a missing one per job, with a fresh reviewer that prefers a different agent. The script never reads these files.
-
-```yaml
-execution: supervised         # supervised | detached
-watchdog:
-  enabled: true
-  notifications: true
-  unattended_timeout: 60
-  stall_timeout: 600
-  question_timeout: 30
-  idle_timeout: 60
-codex:
-  sandbox: workspace-write    # read-only | workspace-write | danger-full-access
-  approval: on-request        # on-request | never
-placement: floating           # floating | windows: a minimized floating pane or a background tab
-window_close: auto            # auto | manual: manual leaves a worker's tab or pane open after close
-work:                         # agent, model and effort for workers; each field optional
-  agent: claude
-  model: sonnet
-  effort: medium
-review:                       # agent, model and effort for the review round
-  agent: codex
-  effort: high
-worktrees: parallel-writers   # always | parallel-writers | never
-trust: ask                    # ask | session: session lets the agent answer a new worktree's trust prompt for this session only
-timeout: 540                  # default wait timeout, in seconds (0 waits until settled)
-context: |
-  Use Codex to review anything in Rust.
-```
-
-Any worker can also start workers of its own, one level down, and hand back one rollup: results, changes, decisions, review findings and anything still open. The script caps the depth there, and closing a worker also closes whatever it started. Worker names are plain descriptions of the job; nothing depends on them.
 
 ## License
 
