@@ -1,5 +1,10 @@
 # Changelog
 
+## rex-conductor v1.0.0 — 2026-12-29
+
+- **New plugin:** `conduct` runs work as handoffs to agents in Rex tabs, each with a live diff beside it, and commits the ones you approve. What needs you stays in an inbox pane beside the lead agent. It loads `plan-handoffs`, `start-handoff`, `simplify` and `commit-handoff`. You can also run `simplify` on its own
+- `challenge-pr` reviews a pull request or branch by trying to prove it wrong, measures its performance claims and writes a report
+
 ## vet v1.0.0 — 2026-12-28
 
 - **New plugin:** a skill that sends a change, plan or question to another vendor's model, tests every finding that comes back and reports which hold up
