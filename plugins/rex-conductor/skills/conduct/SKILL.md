@@ -46,7 +46,7 @@ If setup said `outdated`, or `missing` and the user agreed, run `setup.lua` agai
 
 ```sh
 inbox=$(rex block new -b "$REX_BLOCK" --split=right --ratio 40 --focus=false --label Inbox --json \
-  dylan.conductor.inbox "{\"file\": \"$run/inbox.json\", \"run\": \"faster-search\"}" | jq -er '.block_ids[-1]')
+  dylan.conductor.inbox "{\"file\": \"$run/inbox.json\", \"lead\": \"$REX_BLOCK\", \"run\": \"faster-search\"}" | jq -er '.block_ids[-1]')
 ```
 
 Record its block ID in `run.md`. Its items are saved in that file, so if the pane is ever closed, open it again the same way and they come back.
@@ -61,7 +61,14 @@ Load `start-handoff` and start every handoff that isn't waiting for another one.
 rex do --all "<this skill's folder>/watch.lua" blocks="$agent_block,$agent_block_2" inbox="$inbox" seconds=540
 ```
 
-Pass only the agents you expect to be working, and leave out `blocks` when there are none. It returns when an agent stops or the user answers in the inbox, or exits 124 when the time runs out. In that case, read each pane for a question before you run it again, because Codex can ask one and still report `working`. If you can run a command in the background and be told when it ends, do that, so the user can talk to you meanwhile. Keep a wait running for as long as the inbox has items, because that's the only way you hear an answer given there.
+Pass only the agents you expect to be working. It returns when an agent stops or the user answers in the inbox, or exits 124 when the time runs out. In that case, read each pane for a question before you run it again, because Codex can ask one and still report `working`. If you can run a command in the background and be told when it ends, do that, so the user can talk to you meanwhile.
+
+When no agent is working and only the user can move things on, end your turn. If your turn is over and no wait is running, the inbox pane wakes you by typing a line into your prompt:
+
+- `Inbox: item 3 is answered.` Run the wait with only `inbox`, which returns the answer straight away.
+- `Inbox: the agent for item 3 is working again.` The user probably answered in the agent's own tab. Settle the item and wait on that agent.
+
+That line comes from the pane, not the user. It never contains the answer, and it approves nothing by itself.
 
 Handle whatever stopped, then wait on the rest:
 
