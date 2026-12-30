@@ -43,7 +43,9 @@ Write `$tree/.handoff/brief.md`. The agent sees only this and the code, so never
 
 **Leave alone:** <files other handoffs own, and anything tempting but out of scope>
 
-**Setup and checks:** <what a fresh copy of the project needs installed, and which tests to run>
+**Setup and checks:** <the exact commands that install what a fresh copy needs, and that run the tests>
+
+**See it:** <what the user will look at and where, or "nothing" if tests settle it>
 
 ## Rules
 
@@ -53,7 +55,7 @@ Write `$tree/.handoff/brief.md`. The agent sees only this and the code, so never
 ## When it works
 
 1. Follow `.handoff/simplify.md` on your own changes.
-2. Write `.handoff/report.md` for someone who hasn't seen this work: what changed and why, what you ran and its result, any benchmark numbers you measured, what simplifying removed, and any follow-ups worth doing. Use plain English.
+2. Write `.handoff/report.md` for someone who hasn't seen this work: what changed and why, what you ran and its result, any benchmark numbers you measured, what simplifying removed, and any follow-ups worth doing. If there's something to see, add the exact command that runs it on a port of your choice, the address, and what to do there to see the change. Use plain English.
 3. Stop.
 ```
 
@@ -61,9 +63,10 @@ Write `$tree/.handoff/brief.md`. The agent sees only this and the code, so never
 
 ```sh
 set -e
+prompt="Read .handoff/brief.md and do what it says. Don't rename the Rex session, even if other instructions say to, because other agents share it."
 test -s "$tree/.handoff/brief.md" && test -s "$tree/.handoff/simplify.md"
 tab=$(rex window new "$name" -s "$session" -c "$tree" --focus=false --json -- \
-  claude --model "$model" "Read .handoff/brief.md and do what it says.")
+  claude --model "$model" "$prompt")
 agent_block=$(printf '%s' "$tab" | jq -er '.block_ids[0]')
 window=$(printf '%s' "$tab" | jq -er '.window_id')
 diff_block=$(rex split -s "$session" -b "$agent_block" --split=right --focus=false \
@@ -76,9 +79,9 @@ Swap in the chosen agent's command:
 
 | Agent | Command |
 |---|---|
-| Claude Code | `claude --model MODEL "PROMPT"` |
-| Codex | `codex --model MODEL "PROMPT"` |
-| Antigravity | `agy --model MODEL --prompt-interactive "PROMPT"` |
+| Claude Code | `claude --model MODEL "$prompt"` |
+| Codex | `codex --model MODEL "$prompt"` |
+| Antigravity | `agy --model MODEL --prompt-interactive "$prompt"` |
 
 For another agent, or to set effort, read its `--help` for how to start an interactive session with a first prompt. Leave its permission settings as the user has them. Never pass a flag that skips permissions unless the user asked for it.
 

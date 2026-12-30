@@ -1,14 +1,14 @@
 ---
 name: commit-handoff
-description: Commits a handoff the user has approved onto its branch, with a plain English message, then closes its Rex tab and removes its worktree. Used by conduct after each approval. Never use it on work the user hasn't approved.
+description: Commits a finished handoff onto its branch, with a plain English message, then closes its Rex tab and removes its worktree. Used by conduct once the user approves work they needed to look at, or once the lead has checked work they didn't.
 user-invocable: false
 ---
 
 # Commit a handoff
 
-Commit one approved handoff. If the user hasn't clearly approved this one, stop and ask.
+Commit one finished handoff. If it has something the user needed to look at and they haven't clearly approved it, stop and ask. If it doesn't, you must have read its diff and run its checks yourself.
 
-These steps use full paths: `$repo`, the repository, `$tree`, the handoff's worktree, and `$run/stack`, the worktree of the branch that approved commits stack on. If the user or the handoff names another place for the commit, use that.
+These steps use full paths: `$repo`, the repository, `$tree`, the handoff's worktree, and `$run/stack`, the worktree of the branch that finished commits stack on. If the user or the handoff names another place for the commit, use that.
 
 ## 1. Get the handoff
 
@@ -60,7 +60,7 @@ git -C "$tree" cherry-pick --no-commit "$commit"   # may leave conflicts for the
 git -C "$tree" reset                               # leaves the work unstaged
 ```
 
-Run only the first or the second line, whichever happened. Tell the agent what failed and ask it to fix that and update its report. If every fix would change something the user asked for, give them the choice first. The user reviews it again, because it's no longer the change they approved.
+Run only the first or the second line, whichever happened. Tell the agent what failed and ask it to fix that and update its report. If every fix would change something the user asked for, give them the choice first. If the user approved it, ask them again only when what they saw has changed. Check any other fix yourself.
 
 ## 4. Clean up
 

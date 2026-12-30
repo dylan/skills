@@ -11,6 +11,7 @@ local Inbox = rex.block_type({
 })
 
 Inbox.events.answered = { item = "integer", answer = "string" }
+Inbox.events.down = { item = "integer" }
 
 local REPLY = "Write a reply"
 local COLORS = { question = "yellow", problem = "red", review = "green" }
@@ -38,6 +39,24 @@ local function choices(item)
   return list
 end
 
+-- Whether a page the user is asked to look at is really there. A command holds up
+-- the whole pane, so give it a second. Code 28 is a page that's slow, not missing.
+local function is_up(url)
+  local code = rex.exec({ "curl", "-sfkL", "-m", "1", "-o", "/dev/null", "--url", url }).code
+  return code == 0 or code == 28
+end
+
+local function check_pages(b)
+  for _, item in ipairs(b.state.items) do
+    local down = item.url and not item.answer and not is_up(item.url) or nil
+    if down ~= item.down then
+      item.down = down
+      if down then b:emit("down", { item = item.n }) else item.told = nil end
+      save(b)
+    end
+  end
+end
+
 -- Waking the lead. While it's working, in a turn or in a wait, it finds the news
 -- itself. Once its turn is over nothing reaches it, so type a line into its prompt.
 
@@ -51,9 +70,10 @@ end
 local function wake(b)
   local news, items = {}, {}
   for _, item in ipairs(b.state.items) do
-    local text = not item.told and (item.answer and "item " .. item.n .. " is answered"
-      or item.agent and states(item.agent).working and "the agent for item " .. item.n .. " is working again")
-    if text then news[#news + 1], items[#items + 1] = text, item end
+    local text = item.answer and "item " .. item.n .. " is answered"
+      or item.down and "the page for item " .. item.n .. " is down"
+      or item.agent and states(item.agent).working and "the agent for item " .. item.n .. " is working again"
+    if text and text ~= item.told then news[#news + 1], items[#items + 1] = text, item end
   end
 
   -- When a wait ends, the lead's next turn takes a moment to start, so its turn
@@ -77,7 +97,7 @@ local function wake(b)
   -- Leave the answer out, because the lead would read it as something the user
   -- said in the conversation.
   lead:input({ parts = { { paste = "Inbox: " .. table.concat(news, ", ") .. "." }, { key = "enter" } } })
-  for _, item in ipairs(items) do item.told = true end
+  for i, item in ipairs(items) do item.told = news[i] end
   b.notice = nil
   save(b)
 end
@@ -91,18 +111,26 @@ function Inbox:create()
   end
   self:every(60, function() self:redraw() end)
   self:every(3, function() wake(self) end)
+  self:every(10, function() check_pages(self) end)
 end
 
 -- What the lead calls. There is no method for answering, because only the user answers.
 
 Inbox.methods.add = {
-  description = "Add an item that needs the user. Returns its number. kind is question, problem or review. pick is the number of the choice you suggest.",
+  description = "Add an item that needs the user. Returns its number. kind is question, problem or review. pick is the number of the choice you suggest. A review needs steps, plus url or where.",
   args = {
     handoff = "string", kind = "string", title = "string", body = "string?",
+    url = "string?", where = "string?", steps = "array?",
     choices = "array?", pick = "integer?", tab = "string?", agent = "string?",
   },
   run = function(b, args)
     if not COLORS[args.kind] then error("kind must be question, problem or review", 0) end
+    if args.kind == "review" and not (args.steps and args.steps[1] and (args.url or args.where)) then
+      error("A review needs steps (what to do and what they should see) and url, or where if it isn't a web page. If there's nothing to see, don't ask: check it yourself and commit it.", 0)
+    end
+    if args.url and not is_up(args.url) then
+      error(args.url .. " doesn't load, so the user can't look at it. Get it running in its own pane, then add the item.", 0)
+    end
     local n = b.state.next
     b.state.next = n + 1
     table.insert(b.state.items, {
@@ -112,6 +140,9 @@ Inbox.methods.add = {
       kind = args.kind,
       title = args.title,
       body = args.body,
+      url = args.url,
+      where = args.where,
+      steps = args.steps,
       choices = args.choices,
       pick = args.pick,
       tab = args.tab,
@@ -124,7 +155,10 @@ Inbox.methods.add = {
 
 Inbox.methods.items = {
   description = "List the items, with the user's answers.",
-  run = function(b) return { items = rex.json.array(b.state.items) } end,
+  run = function(b)
+    check_pages(b)
+    return { items = rex.json.array(b.state.items) }
+  end,
 }
 
 Inbox.methods.settle = {
@@ -176,7 +210,7 @@ local function send(b)
   local item = current(b)
   local answer = typing(b) and b.reply.text or choices(item)[b.choice]
   if not answer:find("%S") then return end
-  item.answer, item.told = answer, nil
+  item.answer, item.down = answer, nil
   b.at, b.choice = nil, nil
   save(b)
   b:emit("answered", { item = item.n, answer = answer })
@@ -190,6 +224,15 @@ local function open_tab(b, item)
     b.notice = not ok and "This item has no open tab in this session." or nil
     b:redraw()
   end)
+end
+
+-- Plugins don't have rex on their PATH, but this one runs inside rex, so use the
+-- program that started the shell.
+local function open_page(b, item)
+  if not item.url then return end
+  local result = rex.exec({ "sh", "-c", 'exec "$(ps -o comm= -p $PPID)" open "$0"', item.url }, { env = { REX_BLOCK = b.id } })
+  b.notice = not result.ok and "Couldn't open your browser." or nil
+  b:redraw()
 end
 
 local function move(b, by)
@@ -221,7 +264,9 @@ end
 function Inbox:key(ev)
   local item = current(self)
   if not item then return end
-  if typing(self) then self.reply:key(ev) elseif ev.key == "o" then open_tab(self, item) end
+  if typing(self) then self.reply:key(ev)
+  elseif ev.key == "o" then open_tab(self, item)
+  elseif ev.key == "v" then open_page(self, item) end
 end
 
 Inbox.on.paste = function(b, ev)
@@ -285,10 +330,20 @@ local function rows(b, width)
         for _, line in ipairs(wrap(each.body, width)) do row(line, { bar = bar }) end
         row("", { bar = bar })
       end
+      if each.url then
+        local link = rex.text.truncate("↗ " .. each.url:gsub("^https?://", ""), width - 3)
+        row({ each.down and dim(link) or link, dim("  v") }, { bar = bar, click = function() open_page(b, each) end })
+        if each.down then row(rex.tui.style({ fg = "red" })("  Not running. The lead is restarting it."), { bar = bar }) end
+      end
+      for _, line in ipairs(each.where and wrap(each.where, width) or {}) do row(line, { bar = bar }) end
       if each.tab then
         row({ "↗ Open its tab", dim("  o") }, { bar = bar, click = function() open_tab(b, each) end })
         row("", { bar = bar })
       end
+      for i, step in ipairs(each.steps or {}) do
+        for j, line in ipairs(wrap(step, width - 3)) do row((j == 1 and i .. ". " or "   ") .. line, { bar = bar }) end
+      end
+      if each.steps then row("", { bar = bar }) end
       for i, choice in ipairs(choices(each)) do
         local chosen, note = i == b.choice, i == each.pick and "  suggested" or ""
         for j, line in ipairs(wrap(choice, width - 2 - #note)) do
