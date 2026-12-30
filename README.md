@@ -170,7 +170,7 @@ It needs a Rex terminal, `jq`, [`hunk`](https://github.com/modem-dev/hunk) for t
 
 Between those, the lead agent answers routine questions, starts follow-ups and keeps an inbox of what needs you. Agents never commit. Each one works in its own Git worktree and leaves its changes unstaged. Approved work stacks on one new branch, so your own checkout isn't touched.
 
-The inbox is a pane beside the lead agent, so nothing you need to act on scrolls away. Questions and problems that hold up an agent come first, then work that's ready to review. Use the mouse or the keyboard to pick an answer or write your own, then send it. `o` jumps to the item's tab. Items are saved with the run, so closing the pane loses nothing. You can still answer in the conversation instead.
+The inbox is a pane beside the lead agent, so nothing you need to act on scrolls away. Questions and problems that hold up an agent come first, then work that's ready to review. Use the mouse or the keyboard to pick an answer or write your own, then send it. `o` jumps to the item's tab. If the lead has finished its turn, your answer starts the next one. Items are saved with the run, so closing the pane loses nothing. You can still answer in the conversation instead.
 
 The pane is a Rex custom block, which needs Rex 1.1.0 (in preview as of December 2026) and may change, because Rex hasn't documented custom blocks yet. The first time, `/conduct` asks before adding it to your Rex config: one line in `init.lua`, plus a `conductor` folder beside it. To remove it, delete both and run `rex config reload`. Without it, the inbox stays in the conversation.
 

@@ -7,7 +7,7 @@
 local Inbox = rex.block_type({
   name = "dylan.conductor.inbox",
   title = "Inbox",
-  options = { file = "string", run = "string?" },
+  options = { file = "string", lead = "string", run = "string?" },
 })
 
 Inbox.events.answered = { item = "integer", answer = "string" }
@@ -38,6 +38,50 @@ local function choices(item)
   return list
 end
 
+-- Waking the lead. While it's working, in a turn or in a wait, it finds the news
+-- itself. Once its turn is over nothing reaches it, so type a line into its prompt.
+
+local function states(block)
+  local status = rex.block(block):program_status({})
+  local found = {}
+  for _, record in ipairs(status and status.records or {}) do found[record.state] = true end
+  return found
+end
+
+local function wake(b)
+  local news, items = {}, {}
+  for _, item in ipairs(b.state.items) do
+    local text = not item.told and (item.answer and "item " .. item.n .. " is answered"
+      or item.agent and states(item.agent).working and "the agent for item " .. item.n .. " is working again")
+    if text then news[#news + 1], items[#items + 1] = text, item end
+  end
+
+  -- When a wait ends, the lead's next turn takes a moment to start, so its turn
+  -- must look over twice in a row. A blocked lead is showing a prompt that Enter
+  -- would answer.
+  local state = states(b.options.lead)
+  local over = #news > 0 and next(state) and not state.working and not state.blocked
+  local before = b.over
+  b.over = over
+  if not (over and before) then return end
+
+  -- Don't send what the user has half written. An agent's own hint can put one
+  -- letter under the cursor, so look for two characters.
+  local lead = rex.block(b.options.lead)
+  local screen = lead:format({ area = { to = "cursor" } })
+  if screen.content:match("[^\n]*$"):find("%w.") then
+    b.notice = "Send or clear your message to the lead."
+    return b:redraw()
+  end
+
+  -- Leave the answer out, because the lead would read it as something the user
+  -- said in the conversation.
+  lead:input({ parts = { { paste = "Inbox: " .. table.concat(news, ", ") .. "." }, { key = "enter" } } })
+  for _, item in ipairs(items) do item.told = true end
+  b.notice = nil
+  save(b)
+end
+
 function Inbox:create()
   self.state.items, self.state.next = {}, 1
   local text = rex.fs.read(self.options.file)
@@ -45,6 +89,8 @@ function Inbox:create()
     local saved = assert(rex.json.decode(text), "Can't read " .. self.options.file)
     self.state.items, self.state.next = saved.items, saved.next
   end
+  self:every(60, function() self:redraw() end)
+  self:every(3, function() wake(self) end)
 end
 
 -- What the lead calls. There is no method for answering, because only the user answers.
@@ -130,7 +176,7 @@ local function send(b)
   local item = current(b)
   local answer = typing(b) and b.reply.text or choices(item)[b.choice]
   if not answer:find("%S") then return end
-  item.answer = answer
+  item.answer, item.told = answer, nil
   b.at, b.choice = nil, nil
   save(b)
   b:emit("answered", { item = item.n, answer = answer })
@@ -271,7 +317,6 @@ local function rows(b, width)
 end
 
 function Inbox:draw(f)
-  if not self.clock then self.clock = self:every(60, function() self:redraw() end) end
   local width, view = f.width - 4, math.max(1, f.height - 4)
   local count = #waiting(self)
   f:print(3, 1, bold(count == 0 and "Nothing needs you" or count == 1 and "1 needs you" or count .. " need you"))

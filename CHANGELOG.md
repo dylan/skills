@@ -1,5 +1,10 @@
 # Changelog
 
+## rex-conductor v1.1.0 — 2026-12-30
+
+- Answering in the inbox now starts the lead's next turn. Before, an answer reached the lead only while it was still working or waiting, so one given after its turn ended went unnoticed
+- When only you can move things on, the lead ends its turn instead of waiting in a loop
+
 ## rex-workers removed — 2026-12-29
 
 - **Removed:** `rex-workers` was no longer maintained. `rex-conductor` is a new take on running agents in Rex, not a drop-in replacement. The last version is in the Git history at `5358ecd`

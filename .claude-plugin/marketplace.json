@@ -56,7 +56,7 @@
       "source": "./plugins/rex-conductor",
       "skills": ["./skills/conduct", "./skills/plan-handoffs", "./skills/start-handoff", "./skills/simplify", "./skills/commit-handoff", "./skills/challenge-pr"],
       "description": "Runs work as handoffs in Rex. /conduct plans the work as reviewable commits, gives each one to an agent in its own tab with a live diff beside it, keeps an inbox of what needs you, and commits what you approve. /simplify cuts a diff down, and /challenge-pr tries to prove a pull request wrong.",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "author": {
         "name": "Dylan"
       },
