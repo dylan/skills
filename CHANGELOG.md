@@ -1,5 +1,13 @@
 # Changelog
 
+## rex-conductor v1.2.0 — 2026-12-30
+
+- **Changed:** `/conduct` no longer asks you to approve every handoff. When tests or the diff settle whether work is right, the lead checks it and commits it. The plan marks which handoffs need you, and the final report lists what you didn't look at. Nothing is pushed until you say so
+- A review now comes with a link that's already running, what to try and what you should see. The inbox pane refuses one without them, or whose page doesn't load, and wakes the lead if the page stops loading
+- `v` in the inbox opens the page in your browser
+- You're asked again only when what you saw has changed
+- Approving the plan also lets the lead allow setup and test commands that its briefs name
+
 ## rex-conductor v1.1.0 — 2026-12-30
 
 - Answering in the inbox now starts the lead's next turn. Before, an answer reached the lead only while it was still working or waiting, so one given after its turn ended went unnoticed

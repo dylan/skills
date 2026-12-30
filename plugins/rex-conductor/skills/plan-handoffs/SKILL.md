@@ -30,11 +30,16 @@ Put first what the others build on. Then mark what each commit waits for:
 
 Prefer a split that leaves more commits waiting for nothing, but never at the cost of one that's harder to review.
 
+## Say what the user will look at
+
+Most commits need nothing from the user, because tests or the diff show whether they're right. Name something only when it comes down to how it looks, reads, sounds or feels to use, or when it can't be undone. Say where they'd see it.
+
 ## Give back
 
-| Commit | What it ships | Main files | Waits for |
-|---|---|---|---|
-| `page-size` | Search loads 50 results at a time, so large accounts open quickly | `src/search.js` | nothing |
+| Commit | What it ships | Main files | Waits for | User looks at |
+|---|---|---|---|---|
+| `page-size` | Search loads 50 results at a time, so large accounts open quickly | `src/search.js` | nothing | nothing |
+| `empty-search` | A search with no results suggests what to try next | `src/results.js` | `page-size` | the wording, on the search page |
 
 Name each one in two to four plain words joined by hyphens.
 

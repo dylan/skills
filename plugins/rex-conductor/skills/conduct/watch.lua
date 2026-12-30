@@ -6,8 +6,9 @@
 -- Prints the state of every agent in blocks: working, done, blocked, idle or
 -- error, as the agent reports it, plus "starting" (no report yet) and "closed"
 -- (the pane is gone). Then prints each inbox item that needs the lead: one with
--- an "answer", or with "resumed" when its agent went back to work, which usually
--- means the user answered in the agent's own tab.
+-- an "answer", with "down" when the page the user was asked to look at stopped
+-- loading, or with "resumed" when its agent went back to work, which usually means
+-- the user answered in the agent's own tab.
 --
 -- Leave out blocks when no agent is working, or inbox when there is no pane.
 -- Exits 0 when something happened, or 124 when the time runs out.
@@ -55,6 +56,8 @@ local function inbox_news()
   for _, item in ipairs(list.items) do
     if item.answer then
       news[#news + 1] = { item = item.n, handoff = item.handoff, title = item.title, answer = item.answer }
+    elseif item.down then
+      news[#news + 1] = { item = item.n, handoff = item.handoff, title = item.title, url = item.url, down = true }
     elseif item.agent and read(item.agent).state == "working" then
       news[#news + 1] = { item = item.n, handoff = item.handoff, title = item.title, resumed = true }
     end
@@ -91,6 +94,7 @@ end
 rex.on("terminal.program_status_changed", look)
 rex.on("terminal.program_status_removed", look)
 rex.on("block_closed", look)
+rex.on("dylan.conductor.down", look)
 rex.on("dylan.conductor.answered", function(ctx) if ctx.block_id == inbox then finish(0) end end)
 rex.after(0, look)
 rex.after(seconds, function() finish(124) end)
